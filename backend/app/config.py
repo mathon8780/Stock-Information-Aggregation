@@ -51,6 +51,11 @@ class Settings:
     auto_seed_demo_data: bool = _bool("AUTO_SEED_DEMO_DATA", False)
     database_url: str = _database_url()
 
+    @property
+    def data_collection_enabled(self) -> bool:
+        from app.services.collection_control import data_collection_enabled
+        return data_collection_enabled()
+
     qqbot_target: str = os.getenv("QQBOT_TARGET", "configured_qqbot_default")
     qqbot_enable_price_alert: bool = _bool("QQBOT_ENABLE_PRICE_ALERT", True)
     qqbot_enable_strategy_alert: bool = _bool("QQBOT_ENABLE_STRATEGY_ALERT", True)
@@ -67,7 +72,7 @@ class Settings:
     watch_snapshot_interval_seconds: int = _int("WATCH_SNAPSHOT_INTERVAL_SECONDS", 60)
     news_interval_seconds: int = _int("NEWS_INTERVAL_SECONDS", 300)
     news_auto_sync_enabled: bool = _bool("NEWS_AUTO_SYNC_ENABLED", not _database_url().startswith("sqlite"))
-    news_auto_sync_interval_seconds: int = _int("NEWS_AUTO_SYNC_INTERVAL_SECONDS", 300)
+    news_auto_sync_interval_seconds: int = _int("NEWS_AUTO_SYNC_INTERVAL_SECONDS", 60)
     news_auto_sync_limit: int = _int("NEWS_AUTO_SYNC_LIMIT", 30)
     news_auto_simplify_limit: int = _int("NEWS_AUTO_SIMPLIFY_LIMIT", 50)
     advice_interval_seconds: int = _int("ADVICE_INTERVAL_SECONDS", 900)

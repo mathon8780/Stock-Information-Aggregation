@@ -6,8 +6,8 @@
 
 ## 核心能力
 
-- 行情监控：采集主要指数、全市场快照、自选股快照、日 K 与分钟 K 数据。
-- 自选股管理：支持按代码或名称搜索股票，加入/移出系统自选股，配置价格预警和策略推送。
+- 行情监控：五大指数默认采集并显示 1 分钟 K，同时更新当天日 K；收藏股先补最近一个交易日的分钟 K，再增量采集。
+- 自选股管理：搜索已入库证券，或直接输入完整股票代码收藏；记录精确加入时间，移出后停止采集。新代码名称未确认时明确标记。
 - 策略分析：基于 MA、MACD、RSI、BOLL、KDJ、量能、区间位置、新闻情绪和指数环境生成规则策略。
 - 新闻资讯：从 NewsNow 获取新闻元数据；配置 LLM 后抓取原文并生成本地简化内容、情绪和重要性信息。
 - 通知与推送：记录行情异动、策略变化、新闻摘要、重大事件、模拟交易成交和风控提醒；可输出 Markdown 推送文件。
@@ -21,7 +21,7 @@
 | 后端 | Python 3.11+、FastAPI、SQLAlchemy、Pydantic、psycopg、pytest |
 | 前端 | React 18、Vite 5、TypeScript、Ant Design、ECharts |
 | 数据库 | PostgreSQL，本地测试使用 SQLite |
-| 数据源 | AKShare、东方财富/新浪公开行情 fallback、NewsNow |
+| 数据源 | 新浪（指数、分钟、日历）、腾讯（指数备用）、NewsNow；东财停用 |
 | LLM | OpenAI 兼容 Chat Completions API，默认配置 DeepSeek |
 
 ## 目录结构
@@ -87,7 +87,7 @@ python -m venv .venv
 .\.venv\Scripts\python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000 --reload
 ```
 
-后端启动时会执行 `init_db()`，按 SQLAlchemy 模型创建缺失表，并对旧库补充新闻简化字段和模拟账户手机号字段。
+后端启动执行 `init_db()` 创建缺失表并补齐行情、订阅初始化、新闻和账户字段；只预置五大指数基础信息，不创建默认收藏。随后按保存的开关启动采集任务，收藏初始化与收盘快照规则见采集配置。
 
 ### 3. 启动 Web 前端
 
@@ -119,27 +119,23 @@ POSTGRES_USER=market
 POSTGRES_PASSWORD=change_me
 ```
 
-### 采集与启动同步
+### 采集配置
+
+行情任务、渠道开关与总开关由系统设置管理，保存在 `data/runtime/data_collection_control.json`，重启后保留。文件不存在时总开关由 `DATA_COLLECTION_ENABLED` 决定；指数与收藏股任务、新浪和腾讯默认开启，东财固定停用。新闻沿用既有 `NEWS_AUTO_SYNC_ENABLED` 的首次默认值，之后由设置中的新闻开关控制。
 
 ```env
-MARKET_SNAPSHOT_INTERVAL_SECONDS=300
-WATCH_SNAPSHOT_INTERVAL_SECONDS=60
+DATA_COLLECTION_ENABLED=true
 NEWS_AUTO_SYNC_ENABLED=true
-NEWS_AUTO_SYNC_INTERVAL_SECONDS=300
+NEWS_AUTO_SYNC_INTERVAL_SECONDS=60
 NEWS_AUTO_SYNC_LIMIT=30
 NEWS_AUTO_SIMPLIFY_LIMIT=50
-
-STARTUP_SYNC_ENABLED=true
-STARTUP_SYNC_WATCHLIST_ENABLED=true
-STARTUP_SYNC_MARKET_ENABLED=true
-STARTUP_SYNC_HISTORY_ENABLED=true
-STARTUP_SYNC_INTRADAY_ENABLED=true
-STARTUP_SYNC_NEWS_ENABLED=true
-STARTUP_SYNC_ANALYSIS_ENABLED=true
-STARTUP_SYNC_FULL_MARKET_HISTORY_ENABLED=false
 ```
 
-`STARTUP_SYNC_FULL_MARKET_HISTORY_ENABLED` 默认关闭，因为全市场近一年日 K 同步耗时较长，也可能触发免费数据源风控。
+自动行情调度每分钟执行，交易时段以北京时间和交易日历为准，午休、周末及休市日不执行常规增量轮询；新收藏初始化可在非交易时段执行。手动“同步今日行情”支持交易日盘后执行；收藏初始化规则见下方“收藏股”。11:30 和 15:00 后保留短暂收尾窗口以接收最后一根分钟线。日历缺失或超出覆盖范围时暂停并显示错误。旧 `STARTUP_SYNC_*` 历史初始化流程不再由应用启动。
+
+全市场收盘快照默认开启，在交易日北京时间 **15:35** 执行一次，留出盘后固定价格交易和渠道刷新时间。服务当天稍晚启动时补执行，只采当天，不回补停机期间历史快照；服务须保持运行。新浪列表每页80只，沿用行情渠道限速和冷却，整轮可能耗时数分钟。分页数量变化、重复代码或请求中断时整轮不入库；个别无效数据过滤后入库并报告“部分异常”。停牌或无成交股票保留有效最新价/昨收，OHLC为空，不产生K线。失败或中断后当天不自动重复请求，可在系统设置中“补采 / 重试”；已成功的日期不重复采集。
+
+快照按交易日和股票代码去重，写入 `market_snapshot`；`snapshot_time` 为实际采集时间，另存 `trade_date` 和 `source`。新浪列表仅提供时分秒，保存在 `source_clock`，不虚构完整的 `source_time`；先用带日期的当日指数报价确认市场已更新，但这不能证明每只停牌股票的最后成交日期。任务开关、预期数量、分页进度、入库数量和错误均在系统设置中查看，东财仍停用。
 
 ### 新闻 LLM
 
@@ -177,33 +173,38 @@ Web 前端使用：
 VITE_API_BASE_URL=http://localhost:8000/api/v1
 ```
 
-## 初始化真实数据
+## 数据采集与渠道整合
 
-后端启动后，可以在 Web `Settings` 页面点击任务按钮，也可以直接调用 API。注意：`/collector/real/bootstrap` 的 `reset` 默认值为 `true`，会重建数据库表；已有数据时请显式加 `?reset=false`。
+系统设置是采集操作的唯一页面入口，显示总开关、任务开关、当前状态、最近成功/完成时间、行情数据时间和错误；每五秒刷新状态。其他页面只读数据库，刷新页面不会发起外部行情请求。
 
-推荐首次初始化流程：
+- 五大指数：上证指数、深证成指、创业板指、沪深300、中证500。默认采集当天完整 1 分钟 K，无须加入收藏；同时获取当天累计 OHLC 更新同一条日 K，不以分钟抽样价格推算当天最高最低。前端默认分钟 K，可切换日 K。分钟和日线分别报告写入数量，数据逐日积累。按当日交易分钟核验缺口，缺口写入任务结果；来源未返回的区间不伪造。
+- 收藏股：全局与模拟账户加入收藏后立即排队获取最近一个交易日的 1 分钟 K；盘中取当天已结束的分钟，09:31之前、周末或休市日根据交易日历取最近开市日，盘后取当天。每次收藏区间初始化一次，之后只增量采集当前交易日已结束的分钟。初始化失败至少间隔5分钟重试，重启后继续待处理任务；总开关、收藏股任务和新浪渠道开关均生效，设置中的“采集一次”可提前重试失败任务。源缺口保留为部分异常，不制造K线。每个订阅保存初始化日期、状态、尝试时间和错误；系统设置展示初始化统计。移出后不写在途初始化结果，再收藏建立新订阅。查询允许自身初始化日及有效收藏区间，保留其他账户的范围隔离。时间标签是北京时间的分钟结束时刻。
+- 默认不回补往日行情。重启可以重读当天有效区间，最多请求 240 根；停牌、源延迟或无法覆盖的缺口不会用假数据补齐。
+- `market_sources.py` 适配各渠道并校验代码、时间、OHLC、成交量额：不复权，价格为元/指数点位、成交量为股、成交额为元。指数盘中日 K 带 `is_final=false`，源时间达到收盘后确认最终值。
+- 新浪支持指数报价、指数/股票 1 分钟 K、收盘全市场快照和交易日历；腾讯仅作为指数报价备用，不伪造分钟 OHLC。分钟数据按初始化交易日或订阅与当日范围过滤。东财当前不接入自动采集，也不自动探测封禁是否解除。
+- 两个行情渠道独立限速：每次请求完成后至少等待 5 秒并随机增加 0—3 秒，每 50 次暂停至少 60 秒；403/412/429 或验证触发至少 45 分钟冷却，连续三次普通请求失败从 5 分钟退避。冷却时间持久化，重启不绕过。HTTP 成功不代表数据完整，质量异常显示在对应任务中。
+- 一轮请求串行执行，PostgreSQL advisory lock 防止多进程行情轮次重叠。股票较多或渠道较慢时可能超过一分钟，因此 60 秒是目标调度频率，不是逐股延迟保证；查看任务错误和行情时间判断新鲜度。
+- 数据总开关与任务、渠道开关在请求前及入库前检查。在途 HTTP 可能完成，但关闭后不接纳新的行情结果。
 
-```powershell
-Invoke-RestMethod -Method Post "http://127.0.0.1:8000/api/v1/collector/real/bootstrap?reset=false"
-Invoke-RestMethod -Method Post "http://127.0.0.1:8000/api/v1/collector/real/missing-daily-kline/start?days=365"
-Invoke-RestMethod -Method Post "http://127.0.0.1:8000/api/v1/collector/real/intraday?trading_days=10&period=5"
-Invoke-RestMethod -Method Post "http://127.0.0.1:8000/api/v1/collector/real/news?limit=30"
-```
+接口均以 `/api/v1` 为前缀：
 
-常用采集接口：
+| 接口 | 用途 |
+| --- | --- |
+| `GET /settings/collection` | 任务、渠道、日历与调度状态 |
+| `PUT /settings/data-collection` | `{ "enabled": false }` 总开关 |
+| `PUT /settings/collection` | `indices`、`watchlist`、`news`、`sina`、`tencent` 独立布尔开关 |
+| `POST /settings/collection/run?task=all` | 同步今天的行情，可选 `indices`、`watchlist`；支持盘后执行，仍遵守交易日、日期范围和开关 |
+| `GET /stocks/{code}/intraday` | 指数公开 1 分钟 K，或全局收藏初始化日及订阅区间内的股票 1 分钟 K |
+| `GET /paper/stocks/{code}/intraday` | 当前账户读取指数公开 1 分钟 K，或自身初始化日及收藏区间内的股票 1 分钟 K |
+| `POST /collector/real/news?limit=30` | 手动采集新闻 |
+| `POST /news/simplify-pending?limit=50` | 整理未处理新闻 |
 
-- `POST /collector/real/bootstrap?reset=false`：创建默认自选股、采集市场快照、基础日 K、新闻和策略。
-- `POST /collector/real/market`：刷新全市场快照。
-- `POST /collector/real/history`：采集默认自选股和主要指数历史日 K。
-- `POST /collector/real/daily-kline/{code}?days=365`：补全指定股票日 K。
-- `POST /collector/real/full-market-history/start?days=365`：后台同步全市场日 K。
-- `POST /collector/real/missing-daily-kline/start?days=365`：后台补齐缺失日 K。
-- `POST /collector/real/intraday?trading_days=10&period=5`：同步自选股分钟 K。
-- `POST /collector/real/intraday/{code}?trading_days=1&period=1`：同步指定股票当日 1 分钟 K。
-- `POST /collector/real/news?limit=30`：采集新闻并按配置尝试简化。
-- `POST /news/simplify-pending?limit=50`：处理历史 `pending` 或 `failed` 新闻。
+旧初始化、历史、全市场快照和手动分钟采集 HTTP 入口返回 410，避免绕过上述规则。总开关关闭时采集请求返回 503。
 
-全市场日 K 建议用以下脚本导入，默认采集近 365 个自然日的前复权数据：
+### 独立历史工具（不属于默认采集）
+
+仓库保留的命令行历史工具不会被应用启动、收藏动作或设置页面调用。其旧数据单位和默认行情调度不同，不应与当前序列混用。以下说明仅适用于显式运行这些工具的场景。
+
 
 ```powershell
 .\.venv\Scripts\python .\tools\import_full_market_history.py --days 365
@@ -223,7 +224,20 @@ Invoke-RestMethod -Method Post "http://127.0.0.1:8000/api/v1/collector/real/news
 
 `--source tencent` 只请求腾讯日线，必须复用已有股票名单断点，不会访问其他来源获取名单或补取行情；入库来源标记为 `akshare_tencent`。切换来源保留原故障和对应冷却时间，已完成股票继续跳过。`--stop-on-error` 遇到第一次连接、响应或数据校验异常即停止，保存股票代码和错误类型，不退避重试，也不自动恢复；状态通过 `--status`、日志和采集任务记录查看。
 
-CLI、全市场 API 和缺失日线 API 共用跨进程任务锁；请求限速器与风控冷却是进程内共享的。采集期间应避免另启独立行情进程叠加访问频率。日线成交量统一保存为“手”，成交额为“元”，换手率为百分比；腾讯/新浪返回的“股”和比例值在入库前转换。前复权历史价格会随除权除息变化，新日期区间应重新采集整段历史。
+历史 CLI 使用自己的跨进程任务锁；旧工具的请求限速器与风控冷却在进程内共享，不使用当前行情渠道整合器。采集期间应避免另启独立行情进程叠加访问频率。旧历史工具将日线成交量保存为“手”，成交额为“元”，换手率为百分比；腾讯/新浪返回的“股”和比例值在入库前转换。旧数据库和备份可能保留此前未统一单位的数据，见下方导入说明。前复权历史价格会随除权除息变化，新日期区间应重新采集整段历史。
+
+### 从 SQL 备份补入历史 K 线
+
+`tools/restore_kline_backup.py` 仅支持 PostgreSQL，读取备份中 `stocks`、`kline_daily`、`kline_intraday` 的 COPY 数据块，不执行备份 SQL，不导入账户、新闻或其他业务表。先审计，再用不同报告路径执行导入：
+
+```powershell
+.\.venv\Scripts\python .\tools\restore_kline_backup.py .\backup.sql --report .\data\runtime\backup-audit.json
+.\.venv\Scripts\python .\tools\restore_kline_backup.py .\backup.sql --report .\data\runtime\backup-import.json --apply
+```
+
+可用 `--sha256` 指定预期摘要。工具按证券代码重新映射备份 ID，仅补充 K 线引用的缺失证券；日线按证券与日期、分钟线按证券与周期和时间去重，已有记录保持原值。所有写入在一个事务中完成，错误则回滚；使用采集任务锁和表写锁，读取仍可继续。
+
+JSON 报告包含导入前后数量、缺失记录及逐字段差异计数；同目录 `*-differences.jsonl.gz` 保存每条冲突的备份值和当前值。对比不含 `created_at`，来源标记单独计数；导入后必须验证备份键全部存在、冲突数不变及新增数量准确。备份价格、成交量、来源和时间戳原样保留，不凭推测修正旧单位或前复权差异。存在冲突时，报告成功只表示缺失数据已补入，不能解释为全部行情一致。
 
 ## 后端 API 概览
 
@@ -269,8 +283,8 @@ CLI、全市场 API 和缺失日线 API 共用跨进程任务锁；请求限速�
 
 ## Web 前端页面
 
-- `Dashboard`：主要指数、涨跌排行、系统自选股、最新新闻、最近采集任务和缺失日 K 补齐入口。
-- `Market`：全市场行情表，支持搜索、筛选、排序和加入自选股。
+- `Dashboard`：五大指数与收藏股默认 1 分钟 K、已采集标的涨跌 和最新新闻；采集管理链接指向系统设置。
+- `Market`：已入库行情表，支持搜索、筛选、排序和收藏；全市场收盘快照规则见采集配置。
 - `StockDetail`：个股快照、日 K、分钟 K、技术指标、策略摘要、相关新闻和策略历史。
 - `News`：新闻列表、简化状态、情绪、重要性、来源和原文 URL。
 - `Advice`：最新策略列表，支持按策略信号筛选和批量分析自选股。
@@ -343,9 +357,12 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8000/api/v1/paper/sessions `
 核心行情与策略表：
 
 - `stocks`：股票和指数基础信息。
-- `market_snapshot` / `watch_snapshot`：全市场和自选股快照。
+- `market_snapshot` / `watch_snapshot`：已采集报价及既有自选快照。
 - `kline_daily` / `kline_intraday`：日 K 和分钟 K。
-- `watchlist`：系统自选股。
+- `watchlist`：当前系统收藏配置。
+- `market_subscriptions`：全局/账户收藏的起止区间及分钟初始化状态，移出后保留。
+- `trading_calendar`：交易日历缓存。
+- `collection_state`：任务状态和渠道冷却、错误与最近行情时间。
 - `news`：新闻元数据、简化内容、情绪、重要性和 LLM 状态。
 - `news_llm_config`：新闻 LLM 配置。
 - `trading_advice`：策略分析结果。
@@ -392,7 +409,7 @@ node --test .\tests\paperTradingData.test.mjs
 - 不要提交 `.env`、真实 API Key、数据库文件、运行日志或本机私有路径。
 - `backend/backend-dev.log`、`frontend/frontend-dev.log`、`logs/`、`data/runtime/` 等运行产物应保持本地化。
 - 免费数据源可能限流或字段变化；采集失败应先查看 `collection_jobs.error_message` 和 Settings 页面任务记录。
-- `bootstrap` 默认会重建表，已有数据环境必须使用 `reset=false` 或改用单项采集接口。
+- 当前网页不提供重建库或历史补抓操作；旧采集入口已停用。
 - 新闻简化会调用外部 LLM 服务，注意 API Key 费用、并发限制和原文内容隐私。
 - 交易建议、新闻摘要和模拟交易结果仅用于学习研究，不构成投资建议。
 
@@ -412,4 +429,4 @@ node --test .\tests\paperTradingData.test.mjs
 
 ### 全市场日 K 很慢
 
-全市场历史数据量大，建议使用后台接口或 `tools/import_full_market_history.py --skip-existing` 分批导入。不要在频繁重启开发服务器时开启 `STARTUP_SYNC_FULL_MARKET_HISTORY_ENABLED`。
+当前应用不自动获取全市场历史。若只是查看工作概览，请在系统设置管理当天行情；独立历史工具的说明见上文。

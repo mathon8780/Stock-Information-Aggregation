@@ -16,6 +16,7 @@ from app.services.ingest_service import record_collection_job
 from app.services.news_collector_service import NewsCollector
 from app.services.real_collector_service import AkshareCollector, ensure_default_watchlist
 from app.services.watch_stock_sync_service import run_pending_watch_stock_syncs
+from app.services.collection_control import require_data_collection
 
 
 _task: asyncio.Task[None] | None = None
@@ -29,7 +30,7 @@ _state: dict[str, Any] = {
 
 def start_startup_sync() -> bool:
     global _task
-    if not settings.startup_sync_enabled:
+    if not settings.data_collection_enabled or not settings.startup_sync_enabled:
         return False
     if _task is not None and not _task.done():
         return False
@@ -66,6 +67,7 @@ async def _run_startup_sync() -> None:
 
 
 def run_startup_sync_once() -> dict[str, Any]:
+    require_data_collection()
     started_at = datetime.now(timezone.utc)
     _state.update({"running": True, "started_at": started_at.isoformat(), "finished_at": None, "summary": None})
     summary: dict[str, Any] = {}

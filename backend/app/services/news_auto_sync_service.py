@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+from datetime import datetime, timezone
 
 from app.config import settings
 from app.database import SessionLocal
 from app.services.news_collector_service import NewsCollector
 from app.services.news_llm_config_service import get_effective_news_llm_config
+from app.services.collection_control import task_collection_enabled
+from app.models import CollectionState
 
 
 _task: asyncio.Task[None] | None = None
@@ -16,7 +19,7 @@ _simplify_event: asyncio.Event | None = None
 
 def start_news_auto_sync(run_immediately: bool = True) -> None:
     global _task, _stop_event, _simplify_event
-    if not settings.news_auto_sync_enabled or settings.news_auto_sync_interval_seconds <= 0:
+    if not task_collection_enabled("news") or settings.news_auto_sync_interval_seconds <= 0:
         return
     if _task is not None and not _task.done():
         return
@@ -37,6 +40,8 @@ async def stop_news_auto_sync() -> None:
 
 
 def trigger_news_simplification() -> bool:
+    if not settings.data_collection_enabled:
+        return False
     if _simplify_event is None:
         return False
     _simplify_event.set()
@@ -59,9 +64,28 @@ async def _run_loop(run_immediately: bool) -> None:
         await asyncio.to_thread(run_pending_simplification_once)
 
 
-def run_news_auto_sync_once() -> dict[str, object]:
+def run_news_auto_sync_once(collector=None, limit: int | None = None) -> dict[str, object]:
+    if not task_collection_enabled("news"):
+        return {"status": "disabled"}
     with SessionLocal() as db:
-        return NewsCollector().collect(db, limit=settings.news_auto_sync_limit)
+        state = db.get(CollectionState, "news") or CollectionState(task="news")
+        state.status, state.started_at = "running", datetime.now(timezone.utc)
+        db.add(state)
+        db.commit()
+        try:
+            result = (collector or NewsCollector()).collect(db, limit=limit or settings.news_auto_sync_limit)
+            state.status = "partial_failed" if result.get("failed") or result.get("failed_items") else "success"
+            state.error_message = None
+            state.summary = result
+            if state.status == "success":
+                state.last_success_at = datetime.now(timezone.utc)
+        except Exception as exc:
+            db.rollback()
+            state.status, state.error_message = "failed", str(exc)
+            result = {"status": "failed", "error": str(exc)}
+        state.finished_at = datetime.now(timezone.utc)
+        db.commit()
+        return result
 
 
 def run_pending_simplification_once() -> dict[str, object]:

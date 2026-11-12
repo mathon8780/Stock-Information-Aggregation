@@ -24,6 +24,10 @@ CREATE TABLE IF NOT EXISTS kline_daily (
   turnover_rate NUMERIC(10,4),
   source VARCHAR(64) NOT NULL DEFAULT 'akshare',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  source_time TIMESTAMPTZ,
+  is_final BOOLEAN NOT NULL DEFAULT TRUE,
+  adjustment VARCHAR(16) NOT NULL DEFAULT 'none',
   PRIMARY KEY (stock_id, trade_date)
 );
 
@@ -43,6 +47,10 @@ CREATE TABLE IF NOT EXISTS kline_intraday (
   turnover_rate NUMERIC(10,4),
   source VARCHAR(64) NOT NULL DEFAULT 'akshare',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  source_time TIMESTAMPTZ,
+  is_final BOOLEAN NOT NULL DEFAULT TRUE,
+  adjustment VARCHAR(16) NOT NULL DEFAULT 'none',
   PRIMARY KEY (stock_id, period_minutes, bar_time)
 );
 
@@ -50,6 +58,10 @@ CREATE TABLE IF NOT EXISTS market_snapshot (
   id BIGSERIAL PRIMARY KEY,
   snapshot_time TIMESTAMPTZ NOT NULL,
   stock_id BIGINT NOT NULL REFERENCES stocks(id),
+  trade_date DATE,
+  source VARCHAR(64) NOT NULL DEFAULT 'unknown',
+  source_time TIMESTAMPTZ,
+  source_clock VARCHAR(8),
   price NUMERIC(18,4),
   change_pct NUMERIC(10,4),
   change_amount NUMERIC(18,4),
@@ -291,4 +303,35 @@ CREATE TABLE IF NOT EXISTS paper_equity_snapshots (
   daily_return_pct NUMERIC(10, 4),
   benchmark_code VARCHAR(32),
   benchmark_value NUMERIC(18, 8)
+);
+
+CREATE TABLE IF NOT EXISTS market_subscriptions (
+  id BIGSERIAL PRIMARY KEY,
+  stock_id BIGINT NOT NULL REFERENCES stocks(id),
+  scope VARCHAR(64) NOT NULL,
+  started_at TIMESTAMPTZ NOT NULL,
+  ended_at TIMESTAMPTZ,
+  initial_trade_date DATE,
+  initial_status VARCHAR(16) NOT NULL DEFAULT 'pending',
+  initial_attempted_at TIMESTAMPTZ,
+  initial_error TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_market_subscription_active
+  ON market_subscriptions(scope, stock_id) WHERE ended_at IS NULL;
+CREATE INDEX IF NOT EXISTS ix_market_subscriptions_stock_id ON market_subscriptions(stock_id);
+
+CREATE TABLE IF NOT EXISTS trading_calendar (
+  trade_date DATE PRIMARY KEY,
+  is_open BOOLEAN NOT NULL,
+  source VARCHAR(64) NOT NULL DEFAULT 'sina'
+);
+
+CREATE TABLE IF NOT EXISTS collection_state (
+  task VARCHAR(32) PRIMARY KEY,
+  status VARCHAR(32) NOT NULL DEFAULT 'idle',
+  started_at TIMESTAMPTZ,
+  finished_at TIMESTAMPTZ,
+  last_success_at TIMESTAMPTZ,
+  summary JSON,
+  error_message TEXT
 );

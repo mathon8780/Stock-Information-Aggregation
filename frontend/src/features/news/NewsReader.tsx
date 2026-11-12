@@ -3,7 +3,8 @@ import { useState } from 'react';
 import { formatTime } from '../../api/client';
 import SentimentTag from '../../components/SentimentTag';
 import StockLink from '../../components/StockLink';
-import type { NewsItem } from '../../types';
+import { briefStockCodes, briefTime } from './newsBriefData';
+import type { NewsItem, Stock } from '../../types';
 
 export function safeNewsUrl(value?: string | null) {
   try {
@@ -14,14 +15,38 @@ export function safeNewsUrl(value?: string | null) {
   }
 }
 
-export default function NewsReader({ items, compact = false }: { items: NewsItem[]; compact?: boolean }) {
+export default function NewsReader({ items, compact = false, stocks = [] }: {
+  items: NewsItem[];
+  compact?: boolean;
+  stocks?: Pick<Stock, 'code' | 'name'>[];
+}) {
   const [selected, setSelected] = useState<NewsItem | null>(null);
   const title = (item: NewsItem) =>
     item.simplification_status === 'simplified' ? item.title : item.original_title || item.title;
   return (
     <>
       <div className={compact ? 'brief-list' : 'news-reading-list'}>
-        {items.map((item) => (
+        {items.map((item) => {
+          const codes = compact ? briefStockCodes(item, stocks) : [];
+          return compact ? (
+          <button key={item.id} className="news-reading-item brief-item" onClick={() => setSelected(item)}>
+            <div className="brief-meta">
+              <div className="brief-meta-left">
+                <span className="news-source">{item.source.replace(/^newsnow:/, '')}</span>
+                <SentimentTag sentiment={item.sentiment} />
+              </div>
+              <time dateTime={item.published_at || item.fetched_at || undefined}>{briefTime(item.published_at || item.fetched_at)}</time>
+            </div>
+            <div className={`brief-content ${item.simplification_status === 'simplified' ? 'is-simplified' : 'is-pending'}`}>
+              <span className="brief-copy">{item.simplification_status === 'simplified' ? item.summary || item.content || item.title || '暂无简化内容' : '未简化，待处理'}</span>
+            </div>
+            {codes.length > 0 && (
+              <div className="brief-stocks" aria-label="股票代码">
+                {codes.map((code) => <span key={code} className="brief-stock-code">{code}</span>)}
+              </div>
+            )}
+          </button>
+        ) : (
           <article key={item.id} className="news-reading-item">
             <div className="news-reading-meta">
               <span className="news-source">{item.source.replace(/^newsnow:/, '')}</span>
@@ -30,36 +55,31 @@ export default function NewsReader({ items, compact = false }: { items: NewsItem
             <button className="news-reading-title" onClick={() => setSelected(item)}>
               {title(item)}
             </button>
-            {!compact && (item.code || item.stock?.code) && (
+            {(item.code || item.stock?.code) && (
               <StockLink code={item.code || item.stock!.code} name={item.name || item.stock?.name} />
             )}
-            {!compact && (
-              <p>
+            <p>
                 {item.simplification_status === 'simplified'
                   ? item.summary || '暂无摘要'
                   : item.simplification_status === 'failed'
                     ? '摘要整理失败，可展开查看原始内容。'
                     : '等待摘要整理，可展开查看原始标题。'}
-              </p>
-            )}
+            </p>
             <div className="news-reading-footer">
               <div>
                 <Tag>{{ simplified: '已整理', pending: '待整理', failed: '整理失败' }[item.simplification_status]}</Tag>
                 <SentimentTag sentiment={item.sentiment} />
-                {!compact && (
-                  <small>
+                <small>
                     重要性 {item.importance} · {item.scope === 'stock' ? '个股' : '市场'}
-                  </small>
-                )}
+                </small>
               </div>
-              {!compact && (
-                <Button type="link" size="small" onClick={() => setSelected(item)}>
+              <Button type="link" size="small" onClick={() => setSelected(item)}>
                   阅读摘要
-                </Button>
-              )}
+              </Button>
             </div>
           </article>
-        ))}
+          );
+        })}
       </div>
       {!items.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无匹配资讯" />}
       <Modal

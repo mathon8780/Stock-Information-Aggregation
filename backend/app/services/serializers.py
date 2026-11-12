@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -31,6 +31,10 @@ def snapshot_dict(snapshot: MarketSnapshot | WatchSnapshot, stock: Stock | None 
     data = {
         "id": snapshot.id,
         "snapshot_time": scalar(snapshot.snapshot_time),
+        "trade_date": scalar(getattr(snapshot, "trade_date", None)),
+        "source": getattr(snapshot, "source", None),
+        "source_time": scalar(getattr(snapshot, "source_time", None)),
+        "source_clock": getattr(snapshot, "source_clock", None),
         "stock_id": snapshot.stock_id,
         "price": scalar(snapshot.price),
         "change_pct": scalar(snapshot.change_pct),
@@ -67,12 +71,19 @@ def kline_dict(row: KlineDaily) -> dict[str, Any]:
         "change_pct": scalar(row.change_pct),
         "turnover_rate": scalar(row.turnover_rate),
         "source": row.source,
+        "updated_at": scalar(row.updated_at),
+        "source_time": scalar(row.source_time),
+        "is_final": row.is_final,
+        "adjustment": row.adjustment,
     }
 
 
 def intraday_kline_dict(row: KlineIntraday) -> dict[str, Any]:
     return {
-        "bar_time": scalar(row.bar_time),
+        "bar_time": row.bar_time.isoformat() + "+08:00" if row.bar_time.tzinfo is None else row.bar_time.isoformat(),
+        "bar_start": (row.bar_time - timedelta(minutes=row.period_minutes)).isoformat() + ("+08:00" if row.bar_time.tzinfo is None else ""),
+        "is_final": row.is_final,
+        "updated_at": scalar(row.updated_at),
         "period_minutes": row.period_minutes,
         "open": scalar(row.open),
         "high": scalar(row.high),

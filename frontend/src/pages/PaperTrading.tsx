@@ -293,7 +293,7 @@ export default function PaperTrading() {
     );
 
     const readCachedIntraday = async () => {
-      const result = await api.intraday(normalizedCode, 1, 1);
+      const result = await api.paperIntraday(normalizedCode, token);
       if (!canApplyResult()) return false;
       setIntradayByCode((current) => ({
         ...current,
@@ -308,28 +308,6 @@ export default function PaperTrading() {
       setIntradayLoading(false);
     };
 
-    const refreshSource = async () => {
-      if (canApplyResult()) setIntradayStatus('refreshing');
-      try {
-        await api.collectStockIntraday(normalizedCode, 1, 1);
-        await readCachedIntraday();
-        if (canApplyResult() && options.notify) message.success('分钟 K 已更新');
-        finishRequest('idle');
-      } catch (error) {
-        if (!canApplyResult()) return;
-        if (plan.clearOnError) {
-          setIntradayByCode((current) => {
-            const next = { ...current };
-            delete next[normalizedCode];
-            return next;
-          });
-        }
-        setIntradayStatus('error');
-        setIntradayLoading(false);
-        if (options.notify) message.error(error instanceof Error ? error.message : '分钟 K 更新失败');
-      }
-    };
-
     try {
       if (plan.readCacheFirst) {
         try {
@@ -339,7 +317,8 @@ export default function PaperTrading() {
         }
       }
       if (plan.refreshSourceInBackground) {
-        void refreshSource();
+        await readCachedIntraday();
+        finishRequest();
         return;
       }
       if (options.notify) message.success('分钟 K 已更新');
@@ -357,7 +336,7 @@ export default function PaperTrading() {
       setIntradayLoading(false);
       if (options.notify) message.error(error instanceof Error ? error.message : '分钟 K 更新失败');
     }
-  }, []);
+  }, [token]);
 
   useEffect(() => {
     selectedWatchCodeRef.current = selectedWatchCodeForChart;

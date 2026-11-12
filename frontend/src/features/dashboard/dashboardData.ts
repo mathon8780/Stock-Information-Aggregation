@@ -1,6 +1,6 @@
 import type { Advice, IntradayKline, Kline, Signal } from '../../types';
 
-export type ChartPeriod = 'minute' | 'fiveMinute' | 'daily';
+export type ChartPeriod = 'oneMinute' | 'daily';
 export type CandleRow = (Kline | IntradayKline) & { timeKey: string };
 export const signalOrder: Signal[] = ['重点关注', '谨慎买入', '持有', '减仓', '回避'];
 export function signalCounts(items: Advice[]) {

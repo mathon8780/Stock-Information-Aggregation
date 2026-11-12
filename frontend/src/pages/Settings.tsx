@@ -6,6 +6,7 @@ import PageHeader from '../components/PageHeader';
 import NewsLlmConfigCard from '../features/settings/NewsLlmConfigCard';
 import SettingsCards from '../features/settings/SettingsCards';
 import TaskActions from '../features/settings/TaskActions';
+import CollectionControlCard from '../features/settings/CollectionControlCard';
 import { jobColumns } from '../features/settings/jobColumns';
 import { useBackendEvents } from '../hooks/useBackendEvents';
 import type { CollectionJob, NewsLlmConfig, NewsLlmConfigPayload, NewsLlmKeyStatus } from '../types';
@@ -48,29 +49,15 @@ export default function Settings() {
   useEffect(() => { void load(); }, [load]);
   useBackendEvents(['settings.updated', 'jobs.updated'], () => load(false));
 
-  const runTask = async (task: 'bootstrap' | 'market' | 'history' | 'missingDailyKline' | 'intraday' | 'news' | 'simplifyNews') => {
+  const runTask = async (task: 'news' | 'simplifyNews') => {
     setLoading(true);
     try {
-      let backgroundStatus: 'started' | 'already_running' | undefined;
-      if (task === 'bootstrap') await api.collectBootstrap();
-      if (task === 'market') await api.collectMarket();
-      if (task === 'history') backgroundStatus = (await api.collectFullMarketHistory()).status;
-      if (task === 'missingDailyKline') backgroundStatus = (await api.collectMissingDailyKline()).status;
-      if (task === 'intraday') await api.collectIntraday();
       if (task === 'news') await api.collectNews();
-      if (task === 'simplifyNews') await api.simplifyPendingNews(50);
-      if (task === 'history' || task === 'missingDailyKline') {
-        if (backgroundStatus === 'already_running') message.info('日 K 后台任务已在运行');
-        else message.success('日 K 后台任务已启动');
-      } else {
-        message.success('任务执行完成');
-      }
-      await load(true);
+      else await api.simplifyPendingNews(50);
+      await load(false);
     } catch (error) {
-      message.error(error instanceof Error ? error.message : '执行失败');
-    } finally {
-      setLoading(false);
-    }
+      message.error(error instanceof Error ? error.message : 'Request failed');
+    } finally { setLoading(false); }
   };
 
   const saveNewsLlmConfig = async (payload: NewsLlmConfigPayload) => {
@@ -123,10 +110,11 @@ export default function Settings() {
     <>
       <PageHeader
         title="系统设置"
-        description="真实行情数据源、PostgreSQL 运行状态、采集风控和任务状态"
+        description="采集开关、运行状态、独立渠道风控与新闻配置"
         extra={<Button icon={<ReloadOutlined />} onClick={() => load(true)}>刷新</Button>}
       />
-      <Alert className="section-gap" type="info" showIcon message="通用参数仅保存在当前浏览器，不改变后端采集与分析任务。新闻 LLM 配置会保存到后端并生效。" />
+      <CollectionControlCard onChanged={() => void load(false)} />
+      <Alert className="section-gap" type="info" showIcon message="采集控制统一在此设置；其他页面只读取已入库行情。五大指数默认采集 1 分钟 K，同时更新当天日 K；收藏股仅采集收藏后的完整分钟数据，不自动补往日历史。" />
       <SettingsCards settings={settings} />
       <NewsLlmConfigCard
         config={newsLlmConfig}
@@ -136,7 +124,7 @@ export default function Settings() {
         onSave={saveNewsLlmConfig}
         onValidate={validateNewsLlmKey}
       />
-      <TaskActions loading={loading} runTask={runTask} />
+      <TaskActions loading={loading} disabled={settings?.data_collection_enabled !== true || settings?.collection?.controls?.news !== true} runTask={runTask} />
       <Card title="任务记录" className="table-card section-gap">
         <Table<CollectionJob> rowKey="id" loading={loading} dataSource={jobs} columns={jobColumns} scroll={{ x: 800 }} pagination={{ pageSize: 8 }} />
       </Card>

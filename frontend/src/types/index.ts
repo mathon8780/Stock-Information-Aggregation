@@ -1,5 +1,32 @@
 export type Signal = '重点关注' | '谨慎买入' | '持有' | '减仓' | '回避';
 
+export type CollectionTask = 'indices' | 'watchlist' | 'closing_snapshot' | 'news';
+export type MarketSource = 'sina' | 'tencent' | 'eastmoney';
+export interface CollectionRuntime {
+  enabled: boolean;
+  status: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  last_success_at?: string | null;
+  error_message?: string | null;
+  initialization?: { pending: number; running: number; failed: number; success: number; partial_failed: number; errors: { scope: string; error: string }[] };
+  summary?: { saved?: number; daily_saved?: number; minute_saved?: number; targets?: number; cooldown_until?: string | null; latest_bars?: Record<string, string>;
+    trade_date?: string; expected?: number; received?: number; page?: number; pages?: number; rejected_count?: number; no_trade?: number } | null;
+}
+export interface CollectionStatus {
+  controls: Record<'enabled' | CollectionTask | MarketSource, boolean>;
+  tasks: Record<CollectionTask, CollectionRuntime>;
+  sources: Record<MarketSource, CollectionRuntime & { capabilities: string[]; min_interval_seconds: number; cooldown_seconds: number }>;
+  running: boolean;
+  scheduler_running: boolean;
+  next_run_at?: string | null;
+  session: string;
+  calendar_ready: boolean;
+  interval_seconds: number;
+  period_minutes: number;
+  watch_stock_count: number;
+}
+
 export interface Stock {
   id: number;
   code: string;
@@ -13,6 +40,10 @@ export interface Stock {
 export interface Snapshot {
   id: number;
   snapshot_time: string;
+  trade_date?: string | null;
+  source?: string | null;
+  source_time?: string | null;
+  source_clock?: string | null;
   stock_id: number;
   code: string;
   name: string;

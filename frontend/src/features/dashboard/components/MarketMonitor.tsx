@@ -1,5 +1,6 @@
 import { StarFilled, StarOutlined } from '@ant-design/icons';
 import { Alert, Button, Empty, Input, Pagination, Popconfirm, Select, Spin, message } from 'antd';
+import type { InputRef } from 'antd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, formatNumber, formatTime } from '../../../api/client';
 import { useBackendEvents } from '../../../hooks/useBackendEvents';
@@ -12,6 +13,8 @@ export default function MarketMonitor({
   onChanged,
   board,
   clearBoard,
+  refreshKey = 0,
+  onManage,
 }: {
   watchlist: WatchItem[];
   selectedCode: string;
@@ -19,6 +22,8 @@ export default function MarketMonitor({
   onChanged: () => void;
   board: MarketBoard | null;
   clearBoard: () => void;
+  refreshKey?: number;
+  onManage: () => void;
 }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
@@ -31,7 +36,19 @@ export default function MarketMonitor({
   const [providerState, setProviderState] = useState({ stale: false, fetchedAt: '' });
   const [changing, setChanging] = useState('');
   const [refresh, setRefresh] = useState(0);
+  const searchRef = useRef<InputRef>(null);
   const generation = useRef(0);
+  useEffect(() => {
+    const shortcut = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && !document.querySelector('.ant-modal-wrap:not([style*="display: none"])')) {
+        event.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.input?.scrollIntoView({ block: 'center' });
+      }
+    };
+    document.addEventListener('keydown', shortcut);
+    return () => document.removeEventListener('keydown', shortcut);
+  }, []);
   const watched = useMemo(() => new Set(watchlist.map((item) => item.stock.code)), [watchlist]);
   useBackendEvents(['market.updated', 'watchlist.updated'], () => setRefresh((value) => value + 1));
   useEffect(() => {
@@ -83,7 +100,7 @@ export default function MarketMonitor({
       window.clearTimeout(timer);
       generation.current++;
     };
-  }, [query, filter, descending, page, refresh, board?.code]);
+  }, [query, filter, descending, page, refresh, refreshKey, board?.code]);
   const allRows =
     filter === 'saved' && !board
       ? watchlist
@@ -131,6 +148,7 @@ export default function MarketMonitor({
       )}
       <div className="monitor-search">
         <Input
+          ref={searchRef}
           aria-label="搜索监测标的"
           type="search"
           allowClear
@@ -180,10 +198,11 @@ export default function MarketMonitor({
             </thead>
             <tbody>
               {rows.map((item) => (
-                <tr key={item.code} className={selectedCode === item.code ? 'selected' : ''}>
+                <tr key={item.code} className={selectedCode === item.code ? 'selected' : ''} aria-selected={selectedCode === item.code}>
                   <td>
                     <button
                       className="monitor-symbol"
+                      aria-pressed={selectedCode === item.code}
                       aria-label={`查看${item.name}行情`}
                       onClick={() => onSelect(item)}
                     >
@@ -235,11 +254,11 @@ export default function MarketMonitor({
           {!rows.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配的标的" />}
         </div>
       </Spin>
-      <div className="monitor-foot">
+      <div className="monitor-foot"><span>
         {board
           ? `${providerState.stale ? '上次缓存 · ' : ''}搜索与涨跌筛选作用于本页成分股${providerState.fetchedAt ? ` · 读取 ${formatTime(providerState.fetchedAt)}` : ''}`
-          : '点击标的切换中央图表；星标管理自选'}
-      </div>
+          : '点击标的切换图表 · Ctrl / ⌘ + K 搜索'}
+      </span><Button type="link" size="small" onClick={onManage}>自选设置</Button></div>
       {(board || filter !== 'saved') && total > (board ? 20 : 12) && (
         <Pagination
           size="small"

@@ -13,6 +13,7 @@ from app.models import CollectionJob
 from app.services.analysis_service import analyze_stock
 from app.services.event_bus import publish_event
 from app.services.real_collector_service import AkshareCollector
+from app.services.collection_control import require_data_collection
 
 
 WATCH_STOCK_SYNC_JOB = "watch_stock_sync"
@@ -21,6 +22,7 @@ _run_lock = Lock()
 
 
 def enqueue_watch_stock_sync(db: Session, code: str, reason: str = "watchlist_add") -> CollectionJob:
+    require_data_collection()
     normalized_code = code.strip().upper()
     existing = _find_existing_resumable_job(db, normalized_code)
     if existing is not None:
@@ -42,6 +44,8 @@ def enqueue_watch_stock_sync(db: Session, code: str, reason: str = "watchlist_ad
 
 
 def run_pending_watch_stock_syncs(limit: int = 20) -> dict[str, Any]:
+    if not settings.data_collection_enabled:
+        return {"processed": 0, "jobs": [], "status": "disabled"}
     with SessionLocal() as db:
         rows = (
             db.execute(
@@ -59,6 +63,8 @@ def run_pending_watch_stock_syncs(limit: int = 20) -> dict[str, Any]:
 
 
 def run_watch_stock_sync_job(job_id: int) -> dict[str, Any]:
+    if not settings.data_collection_enabled:
+        return {"job_id": job_id, "status": "disabled"}
     _run_lock.acquire()
     code = ""
     reason = ""
@@ -108,25 +114,9 @@ def run_watch_stock_sync_job(job_id: int) -> dict[str, Any]:
 
 
 def sync_watch_stock_data(code: str) -> dict[str, Any]:
-    collector = AkshareCollector()
-    summary: dict[str, Any] = {}
-    _run_step(summary, "market_snapshot", lambda: _with_db(lambda db: collector.collect_stock_snapshot(db, code)))
-    _run_step(summary, "daily_kline", lambda: _with_db(lambda db: collector.collect_stock_history(db, code, days=settings.startup_sync_history_days)))
-    _run_step(summary, "intraday_1m", lambda: _with_db(lambda db: collector.collect_stock_intraday(db, code, trading_days=1, period_minutes=1)))
-    _run_step(
-        summary,
-        "intraday_watch_period",
-        lambda: _with_db(
-            lambda db: collector.collect_stock_intraday(
-                db,
-                code,
-                trading_days=settings.startup_sync_intraday_trading_days,
-                period_minutes=settings.startup_sync_intraday_period_minutes,
-            )
-        ),
-    )
-    _run_step(summary, "analysis", lambda: _with_db(lambda db: _analysis_summary(db, code)))
-    return summary
+    require_data_collection()
+    from app.services.minute_market_service import run_market_cycle
+    return {"intraday_1m": run_market_cycle("watchlist")}
 
 
 def _find_existing_resumable_job(db: Session, code: str) -> CollectionJob | None:

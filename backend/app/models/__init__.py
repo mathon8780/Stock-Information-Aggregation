@@ -1,5 +1,8 @@
 from app.models.entities import (
     CollectionJob,
+    CollectionState,
+    MarketSubscription,
+    TradingCalendar,
     KlineDaily,
     KlineIntraday,
     MarketSnapshot,
@@ -22,6 +25,9 @@ from app.models.entities import (
 
 __all__ = [
     "CollectionJob",
+    "CollectionState",
+    "MarketSubscription",
+    "TradingCalendar",
     "KlineDaily",
     "KlineIntraday",
     "MarketSnapshot",

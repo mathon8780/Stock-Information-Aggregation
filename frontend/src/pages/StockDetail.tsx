@@ -1,4 +1,4 @@
-import { CloudDownloadOutlined, PlayCircleOutlined, ReloadOutlined, ShoppingCartOutlined, StarFilled, StarOutlined } from '@ant-design/icons';
+import { PlayCircleOutlined, ReloadOutlined, ShoppingCartOutlined, StarFilled, StarOutlined } from '@ant-design/icons';
 import { Button, Card, Col, Row, Segmented, Space, Spin, Typography, message } from 'antd';
 import ReactECharts from 'echarts-for-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -18,7 +18,7 @@ import { useThemeMode } from '../theme/ThemeModeContext';
 import type { Advice, IntradayKline, Kline, NewsItem, Snapshot, Stock } from '../types';
 
 type StockDetailData = Stock & { latest_snapshot?: Snapshot | null; latest_advice?: Advice | null; is_watched: boolean };
-const INTRADAY_REFRESH_MS = 60_000;
+
 
 export default function StockDetail() {
   const { code = '' } = useParams();
@@ -26,15 +26,10 @@ export default function StockDetail() {
   const [stock, setStock] = useState<StockDetailData | null>(null);
   const [kline, setKline] = useState<Kline[]>([]);
   const [intraday1m, setIntraday1m] = useState<IntradayKline[]>([]);
-  const [intraday5m, setIntraday5m] = useState<IntradayKline[]>([]);
   const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
   const [news, setNews] = useState<NewsItem[]>([]);
   const [history, setHistory] = useState<Advice[]>([]);
   const [klineMode, setKlineMode] = useState<KlineMode>('latest_intraday');
-  const [intradayRefreshing, setIntradayRefreshing] = useState(false);
-  const [dailyKlineRefreshing, setDailyKlineRefreshing] = useState(false);
-  const [lastIntradayRefresh, setLastIntradayRefresh] = useState<string | null>(null);
-  const intradayRefreshInFlight = useRef(false);
   const defaultModeCodeRef = useRef<string | null>(null);
   const { mode: themeMode } = useThemeMode();
 
@@ -42,23 +37,21 @@ export default function StockDetail() {
     if (!code) return;
     if (showSpinner) setLoading(true);
     try {
-      const [stockRes, klineRes, currentIntradayRes, tenDayIntradayRes, snapshotRes, newsRes, historyRes] = await Promise.all([
+      const [stockRes, klineRes, currentIntradayRes, snapshotRes, newsRes, historyRes] = await Promise.all([
         api.stock(code),
         api.kline(code, 90),
-        api.intraday(code, 1, 1),
-        api.intraday(code, 5, 10),
+        api.intraday(code, 1, 30),
         api.stockSnapshots(code, 160),
         api.stockNews(code, 10),
         api.adviceHistory(code, 20),
       ]);
       if (defaultModeCodeRef.current !== stockRes.code) {
-        setKlineMode(selectDefaultKlineMode(stockRes.is_watched));
+        setKlineMode(selectDefaultKlineMode(stockRes.is_watched || stockRes.security_type === 'index'));
         defaultModeCodeRef.current = stockRes.code;
       }
       setStock(stockRes);
       setKline(klineRes.items);
       setIntraday1m(currentIntradayRes.items);
-      setIntraday5m(tenDayIntradayRes.items);
       setSnapshots(snapshotRes.items);
       setNews(newsRes.items);
       setHistory(historyRes.items);
@@ -69,54 +62,11 @@ export default function StockDetail() {
     }
   }, [code]);
 
-  const refreshIntraday = useCallback(async (showMessage = false) => {
-    if (!code || intradayRefreshInFlight.current) return;
-    intradayRefreshInFlight.current = true;
-    setIntradayRefreshing(true);
-    try {
-      await api.collectStockIntraday(code, 1, 1);
-      setLastIntradayRefresh(new Date().toISOString());
-      await load(false);
-      if (showMessage) message.success('分钟 K 已更新');
-    } catch (error) {
-      if (showMessage) message.error(error instanceof Error ? error.message : '分钟 K 更新失败');
-    } finally {
-      intradayRefreshInFlight.current = false;
-      setIntradayRefreshing(false);
-    }
-  }, [code, load]);
-
-  const completeDailyKline = useCallback(async () => {
-    if (!code) return;
-    setDailyKlineRefreshing(true);
-    try {
-      const result = await api.collectStockDailyKline(code, 365);
-      const inserted = Number(result.inserted ?? 0);
-      const updated = Number(result.updated ?? 0);
-      const failed = Number(result.failed ?? 0);
-      setKlineMode('daily');
-      await load(false);
-      if (failed > 0) {
-        message.warning(`日 K 补全完成，失败 ${failed} 条`);
-      } else {
-        message.success(`日 K 补全完成，新增 ${inserted} 条，更新 ${updated} 条`);
-      }
-    } catch (error) {
-      message.error(error instanceof Error ? error.message : '日 K 补全失败');
-    } finally {
-      setDailyKlineRefreshing(false);
-    }
-  }, [code, load]);
-
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
-    if (!stock?.is_watched || stock.code.toUpperCase() !== code.toUpperCase()) return undefined;
-    void refreshIntraday(false);
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void refreshIntraday(false);
-    }, INTRADAY_REFRESH_MS);
+    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void load(false); }, 60_000);
     return () => window.clearInterval(timer);
-  }, [refreshIntraday, stock?.is_watched]);
+  }, [load]);
 
   useBackendEvents(['market.updated', 'watchlist.updated', 'news.updated', 'advice.updated', 'kline.updated', 'intraday.updated', 'paper_watchlist.updated'], (event) => {
     if (
@@ -154,7 +104,6 @@ export default function StockDetail() {
     const latestDate = intraday1m.at(-1)?.bar_time.slice(0, 10);
     return latestDate ? intraday1m.filter((item) => item.bar_time.startsWith(latestDate)) : [];
   }, [intraday1m]);
-  const intradayOption = useMemo(() => createIntradayKlineOption(intraday5m, themeMode), [intraday5m, themeMode]);
   const latestIntradayOption = useMemo(() => createIntradayKlineOption(latestIntraday, themeMode), [latestIntraday, themeMode]);
   const snapshotOption = useMemo(() => createSnapshotOption(snapshots, themeMode), [snapshots, themeMode]);
 
@@ -163,10 +112,8 @@ export default function StockDetail() {
 
   const advice = history[0] ?? stock.latest_advice;
   const indicators = advice?.indicators ?? {};
-  const latestIntradayTime = klineMode === 'intraday'
-    ? intraday5m.at(-1)?.bar_time
-    : latestIntraday.at(-1)?.bar_time || intraday1m.at(-1)?.bar_time;
-  const klineTitle = klineMode === 'daily' ? '历史日 K 与均线' : klineMode === 'intraday' ? '10 日 5 分钟 K 与均线' : '当前交易日 1 分钟 K 与均线';
+  const latestIntradayTime = latestIntraday.at(-1)?.bar_time || intraday1m.at(-1)?.bar_time;
+  const klineTitle = klineMode === 'daily' ? '已采集日 K 与均线' : stock.security_type === 'index' ? '指数 1 分钟 K 与均线' : '收藏股 1 分钟 K 与均线';
 
   return (
     <>
@@ -180,8 +127,6 @@ export default function StockDetail() {
               <Button icon={<ShoppingCartOutlined />}>模拟交易</Button>
             </Link>
             <Button icon={<PlayCircleOutlined />} type="primary" onClick={analyze}>触发分析</Button>
-            <Button icon={<CloudDownloadOutlined />} loading={dailyKlineRefreshing} onClick={completeDailyKline}>补全近一年日 K</Button>
-            <Button icon={<ReloadOutlined />} loading={intradayRefreshing} disabled={!stock.is_watched} onClick={() => refreshIntraday(true)}>更新分钟 K</Button>
             <Button icon={<ReloadOutlined />} onClick={() => load(true)}>刷新页面</Button>
           </>
         )}
@@ -200,8 +145,7 @@ export default function StockDetail() {
               <Space size={10} wrap>
                 {klineMode !== 'daily' ? (
                   <Typography.Text className="muted">
-                    {latestIntradayTime ? `最新 ${formatTime(latestIntradayTime)}` : '暂无分钟 K'}
-                    {lastIntradayRefresh ? ` · 更新 ${formatTime(lastIntradayRefresh)}` : ''}
+                    {latestIntradayTime ? `最新 ${formatTime(latestIntradayTime)}` : stock.security_type === 'index' ? '等待指数完整分钟数据' : '等待最近交易日分钟数据，采集状态见系统设置'}
                   </Typography.Text>
                 ) : null}
                 <Segmented
@@ -209,8 +153,7 @@ export default function StockDetail() {
                   value={klineMode}
                   onChange={(value) => setKlineMode(value as KlineMode)}
                   options={[
-                    { label: '当前1分', value: 'latest_intraday' },
-                    { label: '10日5分', value: 'intraday' },
+                    { label: '1分钟 K', value: 'latest_intraday' },
                     { label: '日 K', value: 'daily' },
                   ]}
                 />
@@ -218,7 +161,7 @@ export default function StockDetail() {
             )}
           >
             <ReactECharts
-              option={klineMode === 'daily' ? klineOption : klineMode === 'intraday' ? intradayOption : latestIntradayOption}
+              option={klineMode === 'daily' ? klineOption : latestIntradayOption}
               className="chart-panel"
             />
           </Card>

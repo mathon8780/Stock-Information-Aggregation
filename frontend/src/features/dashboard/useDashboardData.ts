@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import { useBackendEvents } from '../../hooks/useBackendEvents';
-import type { CollectionJob, NewsItem, Snapshot, WatchItem } from '../../types';
+import type { CollectionJob, NewsItem, Snapshot, Stock, WatchItem } from '../../types';
 
-type RankingGroup = { strong: Snapshot[]; weak: Snapshot[] };
 type DashboardData = {
   market: Snapshot[];
-  rankings: { up: RankingGroup; down: RankingGroup };
+  indexStocks: Stock[];
   watchlist: WatchItem[];
   watchlistMaxSize: number;
   news: NewsItem[];
@@ -17,7 +16,7 @@ type DashboardData = {
 };
 const empty: DashboardData = {
   market: [],
-  rankings: { up: { strong: [], weak: [] }, down: { strong: [], weak: [] } },
+  indexStocks: [],
   watchlist: [],
   watchlistMaxSize: 0,
   news: [],
@@ -39,7 +38,7 @@ export function useDashboardData() {
     const rank = (direction: string, sort: string) =>
       api.market(
         new URLSearchParams({
-          page_size: '50',
+          page_size: '1',
           [direction === 'up' ? 'change_min' : 'change_max']: direction === 'up' ? '0.01' : '-0.01',
           sort_by: 'change_pct',
           sort_order: sort,
@@ -47,27 +46,23 @@ export function useDashboardData() {
       );
     const results = await Promise.allSettled([
       rank('up', 'desc'),
-      rank('up', 'asc'),
-      rank('down', 'desc'),
       rank('down', 'asc'),
       api.market(new URLSearchParams({ page_size: '10', market: 'INDEX', sort_by: 'code', sort_order: 'asc' })),
       api.watchlist(),
-      api.news(new URLSearchParams({ limit: '40' })),
+      api.news(new URLSearchParams({ limit: '300' })),
       api.jobs(20),
       api.market(new URLSearchParams({ page_size: '100', sort_by: 'change_pct', sort_order: 'desc' })),
+      api.stocks('', 'index'),
     ] as const);
     if (id !== requestId.current) return;
-    const [upStrong, upWeak, downStrong, downWeak, indices, watch, news, jobs, market] = results;
+    const [upStrong, downWeak, indices, watch, news, jobs, market, indexStocks] = results;
     setData((previous) => {
-      const next = { ...previous, rankings: { up: { ...previous.rankings.up }, down: { ...previous.rankings.down } } };
+      const next = { ...previous };
+      if (indexStocks.status === 'fulfilled') next.indexStocks = indexStocks.value.items;
       if (upStrong.status === 'fulfilled') {
-        next.rankings.up.strong = upStrong.value.items;
         next.upTotal = upStrong.value.total;
       }
-      if (upWeak.status === 'fulfilled') next.rankings.up.weak = upWeak.value.items;
-      if (downStrong.status === 'fulfilled') next.rankings.down.strong = downStrong.value.items;
       if (downWeak.status === 'fulfilled') {
-        next.rankings.down.weak = downWeak.value.items;
         next.downTotal = downWeak.value.total;
       }
       if (watch.status === 'fulfilled') {
@@ -88,15 +83,14 @@ export function useDashboardData() {
       return next;
     });
     const labels = [
-      '上涨强势榜',
-      '上涨弱势榜',
-      '下跌强势榜',
-      '下跌弱势榜',
+      '上涨数量',
+      '下跌数量',
       '指数',
       '自选',
       '资讯',
       '任务记录',
-      '全市场行情',
+      '已采集行情',
+      '指数列表',
     ];
     setErrors(results.flatMap((result, index) => (result.status === 'rejected' ? [labels[index]] : [])));
     setLoading(false);

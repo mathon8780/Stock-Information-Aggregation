@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
-from threading import Lock
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, StrictBool
 from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.orm import Session
 
@@ -19,7 +20,6 @@ from app.schemas import AddWatchRequest, NewsLlmConfigRequest, PaperAccountReque
 from app.services.analysis_service import analyze_stock, analyze_watchlist
 from app.services.event_bus import publish_event, subscribe, unsubscribe
 from app.services.ingest_service import normalize_code, record_collection_job
-from app.services.market_history_lock import HistoryImportBusy, history_import_is_running
 from app.services.news_auto_sync_service import trigger_news_simplification
 from app.services.news_llm_config_service import news_llm_config_dict, save_news_llm_config, validate_news_llm_config_status
 from app.services.paper_trading_service import (
@@ -56,13 +56,83 @@ from app.services.paper_trading_service import (
 from app.services.news_collector_service import NewsCollector
 from app.services.real_collector_service import AkshareCollector, DEFAULT_WATCHLIST
 from app.services.serializers import advice_dict, intraday_kline_dict, job_dict, kline_dict, news_dict, notification_dict, paper_watchlist_dict, snapshot_dict, stock_dict, watchlist_dict
-from app.services.startup_sync_service import startup_sync_status
 from app.services.watch_stock_sync_service import enqueue_watch_stock_sync, run_watch_stock_sync_job
+from app.services.collection_control import set_data_collection_enabled, set_collection_controls, task_collection_enabled
+from app.services.minute_market_service import collection_status, run_market_cycle, sync_subscriptions, subscription_condition
+from app.services.closing_snapshot_service import run_closing_snapshot
+from app.services.watch_initial_service import run_watch_initial_cycle
+from app.services.news_auto_sync_service import start_news_auto_sync, stop_news_auto_sync
+from app.services.startup_sync_service import stop_startup_sync
 
 
 router = APIRouter(prefix="/api/v1")
-_full_market_history_lock = Lock()
-_missing_daily_kline_lock = _full_market_history_lock
+
+
+class DataCollectionRequest(BaseModel):
+    enabled: StrictBool
+
+
+class CollectionControlsRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    indices: StrictBool | None = None
+    watchlist: StrictBool | None = None
+    closing_snapshot: StrictBool | None = None
+    news: StrictBool | None = None
+    sina: StrictBool | None = None
+    tencent: StrictBool | None = None
+
+
+@router.get("/settings/collection")
+def get_collection_status(db: Session = Depends(get_db)):
+    return collection_status(db)
+
+
+@router.put("/settings/collection")
+async def update_collection_controls(request: CollectionControlsRequest, db: Session = Depends(get_db)):
+    changes = request.model_dump(exclude_none=True)
+    set_collection_controls(changes)
+    if task_collection_enabled("news"):
+        start_news_auto_sync(run_immediately=False)
+    else:
+        await stop_news_auto_sync()
+    publish_event("settings.updated", changes)
+    return collection_status(db)
+
+
+@router.post("/settings/collection/run")
+def run_collection(background_tasks: BackgroundTasks, task: str = Query("all", pattern="^(all|indices|watchlist|closing_snapshot)$")):
+    from app.services.collection_control import require_data_collection
+    require_data_collection()
+    if task == "closing_snapshot":
+        from app.services.closing_snapshot_service import CLOSING_SNAPSHOT_TIME
+        from app.services.market_sources import CHINA
+        if datetime.now(CHINA).time() < CLOSING_SNAPSHOT_TIME:
+            raise HTTPException(status_code=409, detail="全市场快照在交易日15:35后执行")
+        background_tasks.add_task(run_closing_snapshot, retry=True)
+    else:
+        if task in {"all", "watchlist"}:
+            background_tasks.add_task(run_watch_initial_cycle, retry=True)
+        background_tasks.add_task(run_market_cycle, None if task == "all" else task, today=True)
+    return {"status": "scheduled"}
+
+
+@router.put("/settings/data-collection")
+async def update_data_collection(request: DataCollectionRequest) -> dict[str, bool]:
+    set_data_collection_enabled(request.enabled)
+    if request.enabled:
+        start_news_auto_sync(run_immediately=False)
+    else:
+        await stop_startup_sync()
+        await stop_news_auto_sync()
+    publish_event("settings.updated", {"data_collection_enabled": request.enabled})
+    return {"enabled": request.enabled}
+
+
+def _queue_watch_sync(db: Session, background_tasks: BackgroundTasks, code: str, reason: str):
+    sync_subscriptions(db)
+    if task_collection_enabled("watchlist"):
+        background_tasks.add_task(run_watch_initial_cycle, code=code)
+    return None
 
 
 def _paper_account(authorization: str | None = Header(None), db: Session = Depends(get_db)):
@@ -116,28 +186,14 @@ def get_settings(db: Session = Depends(get_db)) -> dict[str, Any]:
     news_config = news_llm_config_dict(db)
     return {
         "app_env": settings.app_env,
+        "data_collection_enabled": settings.data_collection_enabled,
+        "collection": collection_status(db),
         "database": "sqlite" if settings.database_url.startswith("sqlite") else "postgresql",
         "auto_seed_demo_data": settings.auto_seed_demo_data,
         "market_data_primary": settings.market_data_primary,
-        "default_watchlist": DEFAULT_WATCHLIST,
+        "default_watchlist": [],
         "collector_intervals": {"market_snapshot_seconds": settings.market_snapshot_interval_seconds, "watch_snapshot_seconds": settings.watch_snapshot_interval_seconds, "news_seconds": settings.news_interval_seconds, "news_auto_sync_seconds": settings.news_auto_sync_interval_seconds, "advice_seconds": settings.advice_interval_seconds},
         "risk_control": {"request_min_interval_seconds": settings.request_min_interval_seconds, "fetch_failure_downgrade_threshold": settings.fetch_failure_downgrade_threshold, "max_watchlist_size": settings.max_watchlist_size},
-        "startup_sync": {
-            "enabled": settings.startup_sync_enabled,
-            "watchlist": settings.startup_sync_watchlist_enabled,
-            "market": settings.startup_sync_market_enabled,
-            "history": {"enabled": settings.startup_sync_history_enabled, "days": settings.startup_sync_history_days},
-            "intraday": {"enabled": settings.startup_sync_intraday_enabled, "trading_days": settings.startup_sync_intraday_trading_days, "period_minutes": settings.startup_sync_intraday_period_minutes},
-            "news": settings.startup_sync_news_enabled,
-            "analysis": settings.startup_sync_analysis_enabled,
-            "full_market_history": {
-                "enabled": settings.startup_sync_full_market_history_enabled,
-                "days": settings.startup_sync_full_market_history_days,
-                "batch_size": settings.startup_sync_full_market_history_batch_size,
-                "limit": settings.startup_sync_full_market_history_limit,
-            },
-            "status": startup_sync_status(),
-        },
         "news": {
             "source": "newsnow",
             "llm_provider": news_config["provider"],
@@ -146,7 +202,7 @@ def get_settings(db: Session = Depends(get_db)) -> dict[str, Any]:
             "model": news_config["model"],
             "prompt_preset": news_config["prompt_preset"],
             "custom_prompt_configured": news_config["custom_prompt_configured"],
-            "auto_sync_enabled": settings.news_auto_sync_enabled,
+            "auto_sync_enabled": task_collection_enabled("news"),
             "auto_sync_interval_seconds": settings.news_auto_sync_interval_seconds,
             "llm_timeout_seconds": settings.news_llm_timeout_seconds,
             "llm_max_concurrency": settings.news_llm_max_concurrency,
@@ -395,29 +451,27 @@ def add_paper_watch(request: AddWatchRequest, background_tasks: BackgroundTasks,
     if existing is not None:
         snapshot = _latest_snapshot(db, existing.stock_id)
         advice = _latest_advice(db, existing.stock_id)
-        job = enqueue_watch_stock_sync(db, stock.code, reason="paper_watchlist_exists")
+        job = _queue_watch_sync(db, background_tasks, stock.code, "paper_watchlist_exists")
         db.commit()
-        background_tasks.add_task(run_watch_stock_sync_job, job.id)
         return {
             "status": "exists",
             "item": paper_watchlist_dict(existing, snapshot_dict(snapshot, existing.stock) if snapshot else None, advice_dict(advice, existing.stock) if advice else None),
-            "sync_status": "queued",
-            "sync_job_id": job.id,
+            "sync_status": "scheduled" if task_collection_enabled("watchlist") else "disabled",
+            "sync_job_id": job.id if job else None,
         }
     row = PaperWatchlist(account_id=account.id, stock_id=stock.id, display_order=current_count + 1)
     db.add(row)
-    job = enqueue_watch_stock_sync(db, stock.code, reason="paper_watchlist_add")
+    job = _queue_watch_sync(db, background_tasks, stock.code, "paper_watchlist_add")
     db.commit()
     db.refresh(row)
-    background_tasks.add_task(run_watch_stock_sync_job, job.id)
     publish_event("paper_watchlist.updated", {"account_id": account.id, "code": stock.code, "action": "created"})
     snapshot = _latest_snapshot(db, row.stock_id)
     advice = _latest_advice(db, row.stock_id)
     return {
         "status": "created",
         "item": paper_watchlist_dict(row, snapshot_dict(snapshot, row.stock) if snapshot else None, advice_dict(advice, row.stock) if advice else None),
-        "sync_status": "queued",
-        "sync_job_id": job.id,
+        "sync_status": "scheduled" if task_collection_enabled("watchlist") else "disabled",
+        "sync_job_id": job.id if job else None,
     }
 
 
@@ -428,6 +482,7 @@ def delete_paper_watch(code: str, account=Depends(_paper_account), db: Session =
     if row is None:
         raise HTTPException(status_code=404, detail="模拟账户自选股不存在")
     db.delete(row)
+    sync_subscriptions(db)
     db.commit()
     publish_event("paper_watchlist.updated", {"account_id": account.id, "code": stock.code, "action": "deleted"})
     return {"status": "deleted", "code": stock.code}
@@ -461,11 +516,12 @@ def get_kline(code: str, limit: int = Query(90, ge=1, le=500), db: Session = Dep
 
 
 @router.get("/stocks/{code}/intraday")
-def get_intraday_kline(code: str, period: int = Query(5, ge=1, le=60), days: int = Query(10, ge=1, le=30), db: Session = Depends(get_db)) -> dict[str, Any]:
+def get_intraday_kline(code: str, period: int = Query(1, ge=1, le=1), days: int = Query(30, ge=1, le=30), db: Session = Depends(get_db)) -> dict[str, Any]:
     stock = _get_stock_or_404(db, code)
     rows_desc = db.execute(
         select(KlineIntraday)
-        .where(KlineIntraday.stock_id == stock.id, KlineIntraday.period_minutes == period)
+        .where(KlineIntraday.stock_id == stock.id, KlineIntraday.period_minutes == period,
+               True if stock.security_type == "index" else subscription_condition(db, stock.id, "global"))
         .order_by(desc(KlineIntraday.bar_time))
         .limit(_intraday_query_limit(days, period))
     ).scalars().all()
@@ -480,6 +536,16 @@ def get_intraday_kline(code: str, period: int = Query(5, ge=1, le=60), days: int
     rows = [row for row in rows_desc if row.bar_time.date() in keep]
     rows.sort(key=lambda row: row.bar_time)
     return {"stock": stock_dict(stock), "period_minutes": period, "days": days, "items": [intraday_kline_dict(row) for row in rows], "total": len(rows)}
+
+
+@router.get("/paper/stocks/{code}/intraday")
+def get_paper_intraday(code: str, account=Depends(_paper_account), db: Session = Depends(get_db)):
+    stock = _get_stock_or_404(db, code)
+    rows = list(reversed(db.scalars(select(KlineIntraday).where(
+        KlineIntraday.stock_id == stock.id, KlineIntraday.period_minutes == 1,
+        True if stock.security_type == "index" else subscription_condition(db, stock.id, f"paper:{account.id}"),
+    ).order_by(KlineIntraday.bar_time.desc()).limit(7200)).all()))
+    return {"stock": stock_dict(stock), "items": [intraday_kline_dict(row) for row in rows], "total": len(rows)}
 
 
 @router.get("/stocks/{code}/snapshot")
@@ -623,14 +689,12 @@ def add_watch(request: AddWatchRequest, background_tasks: BackgroundTasks, db: S
     stock = _resolve_stock_for_watch(db, request.code)
     if _watch_item(db, stock.id) is not None:
         advice = _latest_advice(db, stock.id)
-        job = enqueue_watch_stock_sync(db, stock.code, reason="watchlist_exists")
+        job = _queue_watch_sync(db, background_tasks, stock.code, "watchlist_exists")
         db.commit()
-        background_tasks.add_task(run_watch_stock_sync_job, job.id)
-        return {"status": "exists", "item": stock_dict(stock), "analysis_status": "skipped", "sync_status": "queued", "sync_job_id": job.id, "latest_advice": advice_dict(advice, stock) if advice else None}
+        return {"status": "exists", "item": stock_dict(stock), "analysis_status": "skipped", "sync_status": "scheduled" if task_collection_enabled("watchlist") else "disabled", "sync_job_id": job.id if job else None, "latest_advice": advice_dict(advice, stock) if advice else None}
     db.add(Watchlist(stock_id=stock.id, display_order=current_count + 1, alert_enabled=request.alert_enabled, alert_threshold_pct=Decimal(str(request.alert_threshold_pct)), strategy_push_enabled=request.strategy_push_enabled))
-    job = enqueue_watch_stock_sync(db, stock.code, reason="watchlist_add")
+    job = _queue_watch_sync(db, background_tasks, stock.code, "watchlist_add")
     db.commit()
-    background_tasks.add_task(run_watch_stock_sync_job, job.id)
     analysis_status = "success"
     latest_advice = None
     analysis_error = None
@@ -641,7 +705,7 @@ def add_watch(request: AddWatchRequest, background_tasks: BackgroundTasks, db: S
         analysis_status = "failed"
         analysis_error = str(exc)
     publish_event("watchlist.updated", {"code": stock.code, "action": "created"})
-    return {"status": "created", "item": stock_dict(stock), "analysis_status": analysis_status, "sync_status": "queued", "sync_job_id": job.id, "latest_advice": latest_advice, "analysis_error": analysis_error}
+    return {"status": "created", "item": stock_dict(stock), "analysis_status": analysis_status, "sync_status": "scheduled" if task_collection_enabled("watchlist") else "disabled", "sync_job_id": job.id if job else None, "latest_advice": latest_advice, "analysis_error": analysis_error}
 
 
 @router.patch("/watchlist/{code}")
@@ -664,109 +728,36 @@ def delete_watch(code: str, db: Session = Depends(get_db)) -> dict[str, Any]:
     if row is None:
         raise HTTPException(status_code=404, detail="Watchlist item not found")
     db.delete(row)
+    sync_subscriptions(db)
     db.commit()
     publish_event("watchlist.updated", {"code": stock.code, "action": "deleted"})
     return {"status": "deleted", "code": stock.code}
 
 
-@router.post("/collector/real/bootstrap")
-def collect_real_bootstrap(reset: bool = True, db: Session = Depends(get_db)) -> dict[str, Any]:
-    return AkshareCollector().bootstrap(db, reset=reset)
 
 
-@router.post("/collector/real/market")
-def collect_real_market(db: Session = Depends(get_db)) -> dict[str, Any]:
-    return AkshareCollector().collect_market_snapshot(db)
 
 
-@router.post("/collector/real/history")
-def collect_real_history(db: Session = Depends(get_db)) -> dict[str, Any]:
-    return AkshareCollector().collect_history(db)
 
 
-@router.post("/collector/real/daily-kline/{code}")
-def collect_real_stock_daily_kline(code: str, days: int = Query(365, ge=1, le=3650), db: Session = Depends(get_db)) -> dict[str, Any]:
-    _get_stock_or_404(db, code)
-    try:
-        return AkshareCollector().collect_stock_history(db, code, days=days)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/collector/real/full-market-history")
-def collect_real_full_market_history(
-    days: int = Query(365, ge=1, le=3650),
-    batch_size: int = Query(30, ge=1, le=200),
-    limit: int | None = Query(None, ge=1, le=10000),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    try:
-        return AkshareCollector().collect_full_market_history(db, days=days, batch_size=batch_size, limit=limit)
-    except HistoryImportBusy as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.post("/collector/real/full-market-history/start")
-def start_real_full_market_history(
-    background_tasks: BackgroundTasks,
-    days: int = Query(365, ge=1, le=3650),
-    batch_size: int = Query(30, ge=1, le=200),
-    limit: int | None = Query(None, ge=1, le=10000),
-) -> dict[str, Any]:
-    if history_import_is_running() or not _full_market_history_lock.acquire(blocking=False):
-        return {"status": "already_running", "job_type": "full_market_daily_kline", "days": days, "batch_size": batch_size, "limit": limit}
-    background_tasks.add_task(_run_full_market_history_background, days, batch_size, limit)
-    publish_event("jobs.updated", {"job_type": "full_market_daily_kline", "status": "started"})
-    return {"status": "started", "job_type": "full_market_daily_kline", "days": days, "batch_size": batch_size, "limit": limit}
 
 
-@router.post("/collector/real/missing-daily-kline")
-def collect_real_missing_daily_kline(
-    days: int = Query(365, ge=1, le=3650),
-    batch_size: int = Query(30, ge=1, le=200),
-    limit: int | None = Query(None, ge=1, le=10000),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    try:
-        return AkshareCollector().collect_missing_daily_kline(db, days=days, batch_size=batch_size, limit=limit)
-    except HistoryImportBusy as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.post("/collector/real/missing-daily-kline/start")
-def start_real_missing_daily_kline(
-    background_tasks: BackgroundTasks,
-    days: int = Query(365, ge=1, le=3650),
-    batch_size: int = Query(30, ge=1, le=200),
-    limit: int | None = Query(None, ge=1, le=10000),
-) -> dict[str, Any]:
-    if history_import_is_running() or not _missing_daily_kline_lock.acquire(blocking=False):
-        return {"status": "already_running", "job_type": "missing_daily_kline", "days": days, "batch_size": batch_size, "limit": limit}
-    background_tasks.add_task(_run_missing_daily_kline_background, days, batch_size, limit)
-    publish_event("jobs.updated", {"job_type": "missing_daily_kline", "status": "started"})
-    return {"status": "started", "job_type": "missing_daily_kline", "days": days, "batch_size": batch_size, "limit": limit}
 
 
-@router.post("/collector/real/intraday")
-def collect_real_intraday(trading_days: int = Query(10, ge=1, le=30), period: int = Query(5, ge=1, le=60), db: Session = Depends(get_db)) -> dict[str, Any]:
-    try:
-        return AkshareCollector().collect_intraday(db, trading_days=trading_days, period_minutes=period)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/collector/real/intraday/{code}")
-def collect_real_stock_intraday(code: str, trading_days: int = Query(1, ge=1, le=30), period: int = Query(1, ge=1, le=60), db: Session = Depends(get_db)) -> dict[str, Any]:
-    _get_stock_or_404(db, code)
-    try:
-        return AkshareCollector().collect_stock_intraday(db, code, trading_days=trading_days, period_minutes=period)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/collector/real/news")
 def collect_real_news(limit: int = Query(30, ge=1, le=100), db: Session = Depends(get_db)) -> dict[str, Any]:
-    return NewsCollector().collect(db, limit=limit)
+    from app.services.news_auto_sync_service import run_news_auto_sync_once
+    return run_news_auto_sync_once(collector=NewsCollector(), limit=limit)
 
 
 @router.get("/collection-jobs")
@@ -803,27 +794,13 @@ def _resolve_stock_for_watch(db: Session, value: str) -> Stock:
         stock = db.execute(select(Stock).where(Stock.code.like(f"{query.upper()}.%"))).scalar_one_or_none()
         if stock is not None:
             return stock
-    try:
-        target = AkshareCollector().resolve_stock_target(query)
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=f"本地未找到该股票，尝试从数据源解析失败：{exc}") from exc
-    if target is None:
-        raise HTTPException(status_code=404, detail="未找到匹配股票，请输入 6 位股票代码或先同步全市场股票列表")
-    stock = db.execute(select(Stock).where(Stock.code == target["code"])).scalar_one_or_none()
-    if stock is None:
-        stock = Stock(
-            code=target["code"],
-            name=target["name"],
-            market=target["market"],
-            security_type=target.get("security_type") or "stock",
-            industry=target.get("industry"),
-        )
-        db.add(stock)
-        db.flush()
-    else:
-        stock.name = target["name"] or stock.name
-        stock.market = target["market"] or stock.market
-        stock.industry = target.get("industry") or stock.industry
+    if re.fullmatch(r"(?:[489]\d{5})", query):
+        normalized_code = query + ".BJ"
+    if not re.fullmatch(r"\d{6}\.(SH|SZ|BJ)", normalized_code):
+        raise HTTPException(status_code=400, detail="请输入完整股票代码；当前不自动下载全市场名单或从外部搜索名称")
+    stock = Stock(code=normalized_code, name=f"{normalized_code}（名称待确认）", market=normalized_code.split(".")[1], security_type="stock")
+    db.add(stock)
+    db.flush()
     return stock
 
 
@@ -850,46 +827,8 @@ def _intraday_query_limit(days: int, period_minutes: int) -> int:
     return days * bars_per_day
 
 
-def _run_full_market_history_background(days: int, batch_size: int, limit: int | None) -> None:
-    try:
-        with SessionLocal() as db:
-            AkshareCollector().collect_full_market_history(db, days=days, batch_size=batch_size, limit=limit)
-    except Exception as exc:
-        with SessionLocal() as db:
-            record_collection_job(
-                db,
-                "full_market_daily_kline",
-                "akshare",
-                "failed",
-                {"inserted": 0, "updated": 0, "failed": 1},
-                {"days": days, "batch_size": batch_size, "limit": limit},
-                str(exc),
-            )
-            db.commit()
-        publish_event("jobs.updated", {"job_type": "full_market_daily_kline", "status": "failed"})
-    finally:
-        _full_market_history_lock.release()
 
 
-def _run_missing_daily_kline_background(days: int, batch_size: int, limit: int | None) -> None:
-    try:
-        with SessionLocal() as db:
-            AkshareCollector().collect_missing_daily_kline(db, days=days, batch_size=batch_size, limit=limit)
-    except Exception as exc:
-        with SessionLocal() as db:
-            record_collection_job(
-                db,
-                "missing_daily_kline",
-                "akshare",
-                "failed",
-                {"inserted": 0, "updated": 0, "failed": 1},
-                {"days": days, "batch_size": batch_size, "limit": limit},
-                str(exc),
-            )
-            db.commit()
-        publish_event("jobs.updated", {"job_type": "missing_daily_kline", "status": "failed"})
-    finally:
-        _missing_daily_kline_lock.release()
 
 
 def _market_sort_column(sort_by: str) -> Any:

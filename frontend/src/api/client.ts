@@ -1,4 +1,4 @@
-import type { Advice, CollectionJob, CollectorStartResult, IntradayKline, Kline, NewsItem, NewsLlmConfig, NewsLlmConfigPayload, NewsLlmKeyStatus, NotificationItem, Paged, PaperAccount, PaperAccountCaptcha, PaperAdminOverview, PaperAdminSession, PaperCashFlow, PaperEquityPoint, PaperOrder, PaperPerformanceCalendarDay, PaperPerformanceSummary, PaperPosition, PaperQuote, PaperStockPerformance, PaperSummary, PaperTrade, PaperWatchItem, Snapshot, Stock, WatchItem } from '../types';
+import type { Advice, CollectionJob, IntradayKline, Kline, NewsItem, NewsLlmConfig, NewsLlmConfigPayload, NewsLlmKeyStatus, NotificationItem, Paged, PaperAccount, PaperAccountCaptcha, PaperAdminOverview, PaperAdminSession, PaperCashFlow, PaperEquityPoint, PaperOrder, PaperPerformanceCalendarDay, PaperPerformanceSummary, PaperPosition, PaperQuote, PaperStockPerformance, PaperSummary, PaperTrade, PaperWatchItem, Snapshot, Stock, WatchItem } from '../types';
 
 import type { BoardKind, BoardResult, MarketBoard } from '../types';
 
@@ -39,6 +39,11 @@ export const api = {
   boards: (kind: BoardKind = 'industry') => request<BoardResult<MarketBoard>>(`/market/boards?kind=${kind}`),
   boardConstituents: (code: string, page = 1, sortOrder = 'desc') => request<BoardResult<Snapshot>>(`/market/boards/${encodeURIComponent(code)}/constituents?page=${page}&page_size=20&sort_order=${sortOrder}`),
   settings: () => request<Record<string, any>>('/settings'),
+  setDataCollection: (enabled: boolean) => request<{ enabled: boolean }>('/settings/data-collection', { method: 'PUT', body: JSON.stringify({ enabled }) }),
+  collectionStatus: () => request<import('../types').CollectionStatus>('/settings/collection'),
+  updateCollection: (payload: Partial<Record<import('../types').CollectionTask | 'sina' | 'tencent', boolean>>) => request<import('../types').CollectionStatus>('/settings/collection', { method: 'PUT', body: JSON.stringify(payload) }),
+  runCollection: (task: 'all' | 'indices' | 'watchlist' | 'closing_snapshot' = 'all') => request('/settings/collection/run?task=' + task, { method: 'POST' }),
+  paperIntraday: (code: string, token: string) => request<Paged<IntradayKline>>(`/paper/stocks/${encodeURIComponent(code)}/intraday`, { headers: paperAuth(token) }),
   newsLlmConfig: () => request<NewsLlmConfig>('/news-llm-config'),
   updateNewsLlmConfig: (payload: NewsLlmConfigPayload) => request<NewsLlmConfig>('/news-llm-config', { method: 'PUT', body: JSON.stringify(payload) }),
   validateNewsLlmConfig: () => request<NewsLlmKeyStatus>('/news-llm-config/validate', { method: 'POST' }),
@@ -50,7 +55,7 @@ export const api = {
   },
   stock: (code: string) => request<Stock & { latest_snapshot?: Snapshot | null; latest_advice?: Advice | null; is_watched: boolean }>(`/stocks/${code}`),
   kline: (code: string, limit = 90) => request<Paged<Kline>>(`/stocks/${code}/kline?limit=${limit}`),
-  intraday: (code: string, period = 5, days = 10) => request<Paged<IntradayKline>>(`/stocks/${code}/intraday?period=${period}&days=${days}`),
+  intraday: (code: string, period = 1, days = 30) => request<Paged<IntradayKline>>(`/stocks/${code}/intraday?period=${period}&days=${days}`),
   stockSnapshots: (code: string, limit = 120) => request<Paged<Snapshot>>(`/stocks/${code}/snapshots?limit=${limit}`),
   stockNews: (code: string, limit = 20) => request<Paged<NewsItem>>(`/stocks/${code}/news?limit=${limit}`),
   market: (params: URLSearchParams) => request<Paged<Snapshot>>(`/market/snapshot?${params.toString()}`),
@@ -64,14 +69,6 @@ export const api = {
   updateWatch: (code: string, payload: Partial<Pick<WatchItem, 'alert_enabled' | 'alert_threshold_pct' | 'strategy_push_enabled' | 'display_order'>>) =>
     request(`/watchlist/${code}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   removeWatch: (code: string) => request(`/watchlist/${code}`, { method: 'DELETE' }),
-  collectBootstrap: () => request('/collector/real/bootstrap', { method: 'POST' }),
-  collectMarket: () => request('/collector/real/market', { method: 'POST' }),
-  collectHistory: () => request('/collector/real/history', { method: 'POST' }),
-  collectStockDailyKline: (code: string, days = 365) => request<Record<string, any>>(`/collector/real/daily-kline/${encodeURIComponent(code)}?days=${days}`, { method: 'POST' }),
-  collectFullMarketHistory: () => request<CollectorStartResult>('/collector/real/full-market-history/start?days=365', { method: 'POST' }),
-  collectMissingDailyKline: () => request<CollectorStartResult>('/collector/real/missing-daily-kline/start?days=365', { method: 'POST' }),
-  collectIntraday: () => request('/collector/real/intraday', { method: 'POST' }),
-  collectStockIntraday: (code: string, period = 1, tradingDays = 1) => request(`/collector/real/intraday/${code}?period=${period}&trading_days=${tradingDays}`, { method: 'POST' }),
   collectNews: () => request('/collector/real/news', { method: 'POST' }),
   simplifyPendingNews: (limit = 30) => request(`/news/simplify-pending?limit=${limit}`, { method: 'POST' }),
   jobs: (limit = 50) => request<Paged<CollectionJob>>(`/collection-jobs?limit=${limit}`),

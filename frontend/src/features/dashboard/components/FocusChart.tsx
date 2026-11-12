@@ -7,6 +7,7 @@ import SignalTag from '../../../components/SignalTag';
 import { useBackendEvents } from '../../../hooks/useBackendEvents';
 import { useThemeMode } from '../../../theme/ThemeModeContext';
 import type { Advice, Snapshot } from '../../../types';
+import { briefTime } from '../../news/newsBriefData';
 import { candleRows, rowsInRange, type CandleRow, type ChartPeriod } from '../dashboardData';
 
 export default function FocusChart({
@@ -20,9 +21,9 @@ export default function FocusChart({
 }) {
   const isIndex = snapshot.security_type === 'index';
   const { mode } = useThemeMode();
-  const [period, setPeriod] = useState<ChartPeriod>(isIndex ? 'daily' : 'minute');
+  const [period, setPeriod] = useState<ChartPeriod>('oneMinute');
   const [chartType, setChartType] = useState('candle');
-  const [history, setHistory] = useState<Record<ChartPeriod, CandleRow[]>>({ daily: [], minute: [], fiveMinute: [] });
+  const [history, setHistory] = useState<Record<ChartPeriod, CandleRow[]>>({ daily: [], oneMinute: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [open, setOpen] = useState(false);
@@ -39,23 +40,20 @@ export default function FocusChart({
     const id = ++generation.current;
     const results = await Promise.allSettled([
       api.kline(snapshot.code, 500),
-      api.intraday(snapshot.code, 1, 1),
-      api.intraday(snapshot.code, 5, 10),
+      api.intraday(snapshot.code, 1, 30),
     ] as const);
     if (id !== generation.current) return;
-    const [daily, minute, fiveMinute] = results;
+    const [daily, oneMinute] = results;
     const next = {
       daily: daily.status === 'fulfilled' ? candleRows(daily.value.items) : [],
-      minute: minute.status === 'fulfilled' ? candleRows(minute.value.items) : [],
-      fiveMinute: fiveMinute.status === 'fulfilled' ? candleRows(fiveMinute.value.items) : [],
+      oneMinute: oneMinute.status === 'fulfilled' ? candleRows(oneMinute.value.items) : [],
     };
     setHistory((previous) => ({
       daily: daily.status === 'fulfilled' ? next.daily : previous.daily,
-      minute: minute.status === 'fulfilled' ? next.minute : previous.minute,
-      fiveMinute: fiveMinute.status === 'fulfilled' ? next.fiveMinute : previous.fiveMinute,
+      oneMinute: oneMinute.status === 'fulfilled' ? next.oneMinute : previous.oneMinute,
     }));
     if (!initialized.current) {
-      setPeriod(isIndex ? 'daily' : next.minute.length ? 'minute' : next.fiveMinute.length ? 'fiveMinute' : 'daily');
+      setPeriod('oneMinute');
       initialized.current = true;
     }
     setError(
@@ -72,6 +70,10 @@ export default function FocusChart({
     };
   }, [load, refreshKey]);
   useBackendEvents(['kline.updated', 'intraday.updated'], () => load());
+  useEffect(() => {
+    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void load(); }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [load]);
   const all = history[period];
   const rows = useMemo(() => (range ? rowsInRange(all, range.from, range.to) : all), [all, range]);
   useEffect(() => {
@@ -114,7 +116,17 @@ export default function FocusChart({
     () => ({
       animation: false,
       backgroundColor: 'transparent',
-      tooltip: { trigger: 'axis', confine: true, axisPointer: { type: 'cross' } },
+      tooltip: {
+        trigger: 'axis', confine: true, axisPointer: { type: 'cross' },
+        backgroundColor: mode === 'dark' ? '#202732' : '#ffffff',
+        borderColor: palette.grid, textStyle: { color: mode === 'dark' ? '#e7eaf0' : '#26313d', fontSize: 11 },
+        formatter: (params: { dataIndex: number }[]) => {
+          const row = rows[params[0]?.dataIndex];
+          if (!row) return '';
+          const label = row.timeKey.replace('T', ' ').replace(/[&<>"']/g, '');
+          return `<div class="focus-tooltip-content">${label}<br>开 ${formatNumber(row.open)}　高 ${formatNumber(row.high)}<br>低 ${formatNumber(row.low)}　收 ${formatNumber(row.close)}<br>成交量 ${formatNumber(row.volume, 0)}</div>`;
+        },
+      },
       axisPointer: { link: [{ xAxisIndex: 'all' }] },
       grid: [
         { left: 52, right: 16, top: 20, height: '61%' },
@@ -192,7 +204,7 @@ export default function FocusChart({
           ? '—'
           : `${formatNumber(snapshot.turnover_rate)}%`,
     ],
-    ['行情时间', formatTime(snapshot.snapshot_time)],
+    [isIndex ? '行情时间' : '量比', isIndex ? briefTime(snapshot.snapshot_time) : formatNumber(snapshot.volume_ratio)],
   ];
 
   return (
@@ -229,8 +241,7 @@ export default function FocusChart({
           value={period}
           onChange={(value) => changePeriod(value as ChartPeriod)}
           options={[
-            { label: '当前1分', value: 'minute', disabled: isIndex && !history.minute.length },
-            { label: '10日5分', value: 'fiveMinute', disabled: isIndex && !history.fiveMinute.length },
+            { label: '1分钟 K', value: 'oneMinute' },
             { label: '日 K', value: 'daily' },
           ]}
         />
@@ -363,7 +374,7 @@ export default function FocusChart({
           <div className="chart-empty">
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description={loading ? '读取历史行情' : range ? '所选时段没有已捕获的行情' : '此周期暂无历史数据'}
+              description={loading ? '读取已采集行情' : range ? '所选时段没有已捕获的行情' : isIndex ? '等待当日指数 K 线，采集控制位于系统设置' : '等待最近交易日 1 分钟 K，采集状态位于系统设置'}
             />
             {range ? (
               <Button size="small" onClick={() => setRange(null)}>
@@ -409,13 +420,12 @@ export default function FocusChart({
         onCancel={() => setInfo(false)}
         footer={<Button onClick={() => setInfo(false)}>关闭</Button>}
       >
-        <p>{isIndex ? '指数单位为点' : '价格单位为人民币元'}，成交量沿用接口原始单位。</p>
+        <p>{isIndex ? '指数单位为点' : '价格单位为人民币元'}，成交量统一为股，成交额为元。</p>
         <p>
           可用历史：{first.replace('T', ' ')} 至 {last.replace('T', ' ')}，共 {all.length} 根。
         </p>
         <p>
-          指定时段包含开始和结束时刻，只过滤已经读取的历史。日 K 最多读取最近 500
-          条，分钟数据按当前周期读取最近交易日。行情卡片与历史使用各自的记录时间，缺失历史不会补造。
+          指数默认显示当日完整 1 分钟 K，也可切换到日 K；股票只记录收藏后的完整 1 分钟 K。时间标签为区间结束时间（北京时间）。只展示已入库数据，不导入往日历史，缺失数据不会补造。
         </p>
       </Modal>
     </section>

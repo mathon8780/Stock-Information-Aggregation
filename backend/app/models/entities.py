@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import JSON, BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import JSON, BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, Index, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -56,6 +56,10 @@ class KlineDaily(Base):
     turnover_rate: Mapped[Decimal | None] = mapped_column(Numeric(10, 4))
     source: Mapped[str] = mapped_column(String(64), default="akshare", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+    source_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    is_final: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    adjustment: Mapped[str] = mapped_column(String(16), default="none", nullable=False)
 
     stock: Mapped[Stock] = relationship(back_populates="klines")
 
@@ -78,6 +82,10 @@ class KlineIntraday(Base):
     turnover_rate: Mapped[Decimal | None] = mapped_column(Numeric(10, 4))
     source: Mapped[str] = mapped_column(String(64), default="akshare", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+    source_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    is_final: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    adjustment: Mapped[str] = mapped_column(String(16), default="none", nullable=False)
 
     stock: Mapped[Stock] = relationship(back_populates="intraday_klines")
 
@@ -89,6 +97,10 @@ class MarketSnapshot(Base):
     id: Mapped[int] = mapped_column(PK_TYPE, primary_key=True, autoincrement=True)
     snapshot_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True, nullable=False)
     stock_id: Mapped[int] = mapped_column(ForeignKey("stocks.id"), index=True, nullable=False)
+    trade_date: Mapped[date | None] = mapped_column(Date, index=True)
+    source: Mapped[str] = mapped_column(String(64), default="unknown", nullable=False)
+    source_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    source_clock: Mapped[str | None] = mapped_column(String(8))
     price: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
     change_pct: Mapped[Decimal | None] = mapped_column(Numeric(10, 4))
     change_amount: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
@@ -228,6 +240,44 @@ class PaperWatchlist(Base):
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     stock: Mapped[Stock] = relationship()
+
+
+class MarketSubscription(Base):
+    __tablename__ = "market_subscriptions"
+    __table_args__ = (
+        Index("uq_market_subscription_active", "scope", "stock_id", unique=True,
+              postgresql_where=text("ended_at IS NULL"), sqlite_where=text("ended_at IS NULL")),
+    )
+
+    id: Mapped[int] = mapped_column(PK_TYPE, primary_key=True, autoincrement=True)
+    stock_id: Mapped[int] = mapped_column(ForeignKey("stocks.id"), index=True, nullable=False)
+    scope: Mapped[str] = mapped_column(String(64), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    initial_trade_date: Mapped[date | None] = mapped_column(Date)
+    initial_status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    initial_attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    initial_error: Mapped[str | None] = mapped_column(Text)
+
+
+class TradingCalendar(Base):
+    __tablename__ = "trading_calendar"
+
+    trade_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    is_open: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    source: Mapped[str] = mapped_column(String(64), default="sina", nullable=False)
+
+
+class CollectionState(Base):
+    __tablename__ = "collection_state"
+
+    task: Mapped[str] = mapped_column(String(32), primary_key=True)
+    status: Mapped[str] = mapped_column(String(32), default="idle", nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_success_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    summary: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    error_message: Mapped[str | None] = mapped_column(Text)
 
 
 class CollectionJob(Base):

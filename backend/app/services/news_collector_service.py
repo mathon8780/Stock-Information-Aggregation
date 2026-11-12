@@ -21,6 +21,7 @@ from app.services.ingest_service import content_hash, get_or_create_stock, inges
 from app.services.news_llm_config_service import EffectiveNewsLlmConfig, get_effective_news_llm_config
 from app.services.notification_service import create_major_event_notification_if_needed, create_news_notification_if_needed
 from app.services.real_collector_service import DEFAULT_WATCHLIST
+from app.services.collection_control import task_collection_required, require_task_collection
 
 
 NEWSNOW_SOURCES: list[tuple[str, str]] = [
@@ -38,6 +39,7 @@ class NewsNowFetcher:
         self.base_url = (base_url or settings.newsnow_api_base_url).rstrip("/")
         self.timeout = timeout
 
+    @task_collection_required("news")
     def fetch_source(self, source_id: str, source_name: str, limit: int) -> list[dict[str, Any]]:
         url = f"{self.base_url}/s?{urlencode({'id': source_id})}"
         headers = {
@@ -75,6 +77,7 @@ class ArticleContentFetcher:
         self.timeout = timeout
         self.max_chars = max_chars
 
+    @task_collection_required("news")
     def fetch(self, url: str) -> str:
         response = requests.get(
             url,
@@ -174,6 +177,7 @@ class OpenAICompatibleNewsFormatter:
         if self._is_deepseek_provider():
             payload["thinking"] = {"type": "disabled"}
         endpoint = self.api_base_url if self.api_base_url.endswith("/chat/completions") else f"{self.api_base_url}/chat/completions"
+        require_task_collection("news")
         response = requests.post(endpoint, timeout=self.timeout, headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}, json=payload)
         response.raise_for_status()
         data = response.json()
@@ -206,6 +210,7 @@ class NewsCollector:
         self.source_ids = source_ids or NEWSNOW_SOURCES
         self.sleep = sleep_fn
 
+    @task_collection_required("news")
     def collect(self, db: Session, limit: int = 30) -> dict[str, Any]:
         raw_items: list[dict[str, Any]] = []
         failed_items: list[dict[str, Any]] = []
@@ -213,6 +218,7 @@ class NewsCollector:
         for index, (source_id, source_name) in enumerate(self.source_ids):
             if index:
                 self.sleep(settings.news_source_request_interval_seconds)
+            require_task_collection("news")
             try:
                 raw_items.extend(self.fetcher.fetch_source(source_id, source_name, per_source_limit))
             except Exception as exc:
@@ -244,6 +250,7 @@ class NewsCollector:
             summary["simplify"] = {"processed": 0, "simplified": 0, "failed": 0, "skipped": len(ingest_items), "reason": "NEWS_LLM_API_KEY is not configured"}
         return summary
 
+    @task_collection_required("news")
     def simplify_pending(
         self,
         db: Session,

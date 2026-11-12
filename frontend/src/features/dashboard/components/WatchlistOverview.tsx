@@ -96,7 +96,7 @@ export default function WatchlistOverview({ watchlist, maxSize, onChanged }: Wat
     setAdding(true);
     try {
       const result = await api.addWatch(code) as { sync_status?: string };
-      message.success(result.sync_status === 'queued' ? '已加入自选股，正在后台同步数据' : '已加入自选股');
+      message.success(result.sync_status === 'scheduled' ? '已加入自选股，正在获取最近交易日分钟 K' : '已加入自选股；采集关闭，待开启后同步');
       setQuery('');
       setSelectedCode(undefined);
       setOptions([]);

@@ -1,16 +1,14 @@
-import { DatabaseOutlined, ReloadOutlined } from '@ant-design/icons';
-import { Alert, Button, Empty, Spin, Tabs } from 'antd';
+import { ReloadOutlined } from '@ant-design/icons';
+import { Alert, Button, Empty, Modal, Spin } from 'antd';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, formatNumber, formatTime } from '../api/client';
+import { formatNumber } from '../api/client';
 import PageHeader from '../components/PageHeader';
-import RankingTables from '../features/dashboard/components/RankingTables';
 import WatchlistOverview from '../features/dashboard/components/WatchlistOverview';
 import FocusChart from '../features/dashboard/components/FocusChart';
 import MarketMonitor from '../features/dashboard/components/MarketMonitor';
-import BoardHeatmap from '../features/dashboard/components/BoardHeatmap';
-import AdviceCards from '../features/advice/AdviceCards';
 import NewsReader from '../features/news/NewsReader';
+import { briefTime } from '../features/news/newsBriefData';
 import { signalCounts, signalOrder } from '../features/dashboard/dashboardData';
 import { useDashboardData } from '../features/dashboard/useDashboardData';
 import type { MarketBoard, Snapshot } from '../types';
@@ -20,11 +18,12 @@ export default function Dashboard() {
   const [focused, setFocused] = useState<Snapshot | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [board, setBoard] = useState<MarketBoard | null>(null);
-  const [collecting, setCollecting] = useState(false);
-  const [taskMessage, setTaskMessage] = useState('');
+  const [watchSettingsOpen, setWatchSettingsOpen] = useState(false);
   const order = ['000001.SH', '399001.SZ', '399006.SZ', '000300.SH', '000905.SH'];
-  const indices = data.market
-    .filter((item) => item.security_type === 'index')
+  const indices: Snapshot[] = data.indexStocks
+    .map((stock) => data.market.find((item) => item.code === stock.code) || {
+      ...stock, id: 0, stock_id: stock.id, snapshot_time: '', price: null,
+    })
     .sort((a, b) => order.indexOf(a.code) - order.indexOf(b.code))
     .slice(0, 5);
   const fallback = data.watchlist.find((item) => item.latest_snapshot)?.latest_snapshot || indices[0] || data.market[0];
@@ -48,28 +47,13 @@ export default function Dashboard() {
       : null;
   const pct = (value: number | null | undefined) =>
     value == null ? '—' : `${value > 0 ? '+' : ''}${formatNumber(value)}%`;
-  const collect = async () => {
-    setCollecting(true);
-    try {
-      const result = await api.collectMissingDailyKline();
-      setTaskMessage(result.status === 'already_running' ? '缺失日 K 补齐任务已在运行' : '缺失日 K 补齐任务已启动');
-      await data.load(false);
-    } catch (error) {
-      setTaskMessage(error instanceof Error ? error.message : '任务启动失败');
-    } finally {
-      setCollecting(false);
-    }
-  };
   return (
     <div className="quant-dashboard">
       <PageHeader
-        title="市场总览"
-        description={indices[0] ? `行情 ${formatTime(indices[0].snapshot_time)}` : '等待行情数据'}
+        title="工作概览"
+        description={indices[0] ? `行情 ${briefTime(indices[0].snapshot_time)}` : '等待行情数据'}
         extra={
           <>
-            <Button icon={<DatabaseOutlined />} loading={collecting} onClick={() => void collect()}>
-              补全缺失日 K
-            </Button>
             <Button
               icon={<ReloadOutlined />}
               loading={data.loading}
@@ -86,12 +70,11 @@ export default function Dashboard() {
       {data.errors.length > 0 && (
         <Alert type="warning" showIcon message={`${data.errors.join('、')}读取失败，保留已读取内容，可刷新重试。`} />
       )}
-      {taskMessage && <Alert type="info" closable message={taskMessage} onClose={() => setTaskMessage('')} />}
       <Spin spinning={data.loading && !data.market.length && !data.watchlist.length}>
         <section className="overview-stats" aria-label="整体数据概览">
           <div className="overview-stat breadth-stat">
             <div className="stat-label">
-              市场宽度 <small>全市场行情（含指数）</small>
+              已采集标的涨跌 <small>指数与收藏股，非全市场统计</small>
             </div>
             <div className="breadth-values">
               <strong className="positive">
@@ -136,7 +119,7 @@ export default function Dashboard() {
           </div>
           <div className="overview-stat">
             <div className="stat-label">
-              行情覆盖 <Link to="/market">查看行情</Link>
+              已采集行情 <Link to="/market">查看行情</Link>
             </div>
             <strong className="stat-value">
               {formatNumber(data.total, 0)}
@@ -158,12 +141,13 @@ export default function Dashboard() {
                 key={item.code}
                 className={`quant-index ${selected?.code === item.code ? 'active' : ''}`}
                 aria-pressed={selected?.code === item.code}
-                aria-label={`查看${item.name}日K`}
+                aria-label={`查看${item.name}1分钟K`}
                 onClick={() => setFocused(item)}
               >
                 <span>
                   {item.name}
                   <small>{item.code}</small>
+                  {item.price == null && <small>等待当日采集</small>}
                 </span>
                 <strong className={(item.change_pct || 0) >= 0 ? 'positive' : 'negative'}>
                   {formatNumber(item.price)}
@@ -187,6 +171,8 @@ export default function Dashboard() {
         <div className="quant-workspace">
           <aside className="quant-workspace-left">
             <MarketMonitor
+              refreshKey={refreshKey}
+              onManage={() => setWatchSettingsOpen(true)}
               watchlist={data.watchlist}
               selectedCode={selected?.code || ''}
               onSelect={setFocused}
@@ -194,7 +180,7 @@ export default function Dashboard() {
               board={board}
               clearBoard={() => setBoard(null)}
             />
-            <BoardHeatmap refreshKey={refreshKey} selected={board?.code} onSelect={setBoard} />
+            <section className="quant-panel"><div className="quant-panel-head"><h2>采集范围</h2></div><p>五大指数当天 1 分钟 K 与日 K、收藏股 1 分钟 K；不导入往日历史。东财板块采集已停用。</p><Link to="/settings">采集开关与状态 →</Link></section>
           </aside>
           <div className="quant-workspace-center">
             {selected ? (
@@ -204,42 +190,45 @@ export default function Dashboard() {
                 <Empty description="选择标的查看行情" />
               </section>
             )}
-          </div>
-          <aside className="quant-workspace-right">
-            <section className="quant-panel">
+            <section className="quant-panel strategy-overview" aria-label="策略概况">
               <div className="quant-panel-head">
                 <h2>策略概况</h2>
                 <small>自选范围</small>
               </div>
-              <div className="strategy-counts">
-                {signalOrder.map((signal) => (
-                  <div key={signal}>
-                    <strong>{counts[signal]}</strong>
-                    <span>{signal}</span>
-                  </div>
-                ))}
-              </div>
-              <div className="strategy-overview-meta">
-                <span>
-                  平均置信度
-                  <b>
-                    {advices.length
-                      ? formatNumber(advices.reduce((sum, item) => sum + item.confidence, 0) / advices.length, 0) + '%'
-                      : '—'}
-                  </b>
-                </span>
-                <span>
-                  分析范围<b>{advices.length} 只自选股</b>
-                </span>
+              <div className="strategy-overview-body">
+                <div className="strategy-counts">
+                  {signalOrder.map((signal) => (
+                    <div key={signal}>
+                      <strong>{counts[signal]}</strong>
+                      <span>{signal}</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="strategy-overview-meta">
+                  <span>
+                    平均置信度
+                    <b>
+                      {advices.length
+                        ? formatNumber(advices.reduce((sum, item) => sum + item.confidence, 0) / advices.length, 0) + '%'
+                        : '—'}
+                    </b>
+                  </span>
+                  <span>
+                    分析范围<b>{advices.length} 只自选股</b>
+                  </span>
+                  <span>信号依据<b>已捕获的规则结果</b></span>
+                </div>
               </div>
               <div className="quant-panel-foot">
                 规则信号不代表实际成交<Link to="/advice">全部策略</Link>
               </div>
             </section>
+          </div>
+          <aside className="quant-workspace-right">
             <section className="quant-panel market-brief">
               <div className="quant-panel-head">
                 <h2>市场简报</h2>
-                <small>最新 3 条</small>
+                <small>{data.news.length} 条</small>
               </div>
               <NewsReader
                 items={[...data.news]
@@ -247,59 +236,21 @@ export default function Dashboard() {
                     (a, b) =>
                       Date.parse(b.published_at || b.fetched_at || '') -
                       Date.parse(a.published_at || a.fetched_at || ''),
-                  )
-                  .slice(0, 3)}
+                  )}
                 compact
+                stocks={[...data.market, ...data.watchlist.map((item) => item.stock)]}
               />
               <div className="quant-panel-foot">
-                <span>近期 {data.news.length} 条资讯</span>
+                <span>已显示 {data.news.length} 条</span>
                 <Link to="/news">全部资讯</Link>
               </div>
             </section>
           </aside>
         </div>
-        <section className="dashboard-base">
-          <div className="base-heading">
-            <div>
-              <h2>基础数据</h2>
-              <small>完整列表与管理操作，按需查看。</small>
-            </div>
-            <Link to="/market">进入全市场行情 ↗</Link>
-          </div>
-          <Tabs
-            items={[
-              {
-                key: 'watch',
-                label: `自选管理 ${data.watchlist.length}`,
-                children: (
-                  <WatchlistOverview
-                    watchlist={data.watchlist}
-                    maxSize={data.watchlistMaxSize}
-                    onChanged={() => void data.load(false)}
-                  />
-                ),
-              },
-              {
-                key: 'rank',
-                label: '涨跌排行',
-                children: (
-                  <RankingTables
-                    upRanks={{
-                      strong: data.rankings.up.strong.filter((item) => item.security_type === 'stock').slice(0, 8),
-                      weak: data.rankings.up.weak.filter((item) => item.security_type === 'stock').slice(0, 8),
-                    }}
-                    downRanks={{
-                      strong: data.rankings.down.strong.filter((item) => item.security_type === 'stock').slice(0, 8),
-                      weak: data.rankings.down.weak.filter((item) => item.security_type === 'stock').slice(0, 8),
-                    }}
-                  />
-                ),
-              },
-              { key: 'advice', label: `策略明细 ${advices.length}`, children: <AdviceCards items={advices} /> },
-            ]}
-          />
-        </section>
       </Spin>
+      <Modal title="自选设置" open={watchSettingsOpen} onCancel={() => setWatchSettingsOpen(false)} width={1100} footer={null}>
+        <WatchlistOverview watchlist={data.watchlist} maxSize={data.watchlistMaxSize} onChanged={() => void data.load(false)} />
+      </Modal>
     </div>
   );
 }

@@ -19,6 +19,7 @@ from app.services.analysis_service import analyze_watchlist
 from app.services.event_bus import publish_event
 from app.services.ingest_service import ingest_intraday_kline_payload, ingest_kline_payload, ingest_market_payload, record_collection_job
 from app.services.market_request_guard import install_akshare_request_guard, is_rate_limit_error
+from app.services.collection_control import require_data_collection
 from app.services.market_history_lock import exclusive_history_import
 
 
@@ -63,6 +64,7 @@ class AkshareCollector:
         backoff_seconds: Iterable[float] | None = None,
         daily_source: str = "auto",
     ):
+        require_data_collection()
         if daily_source not in {"auto", "tencent"}:
             raise ValueError(f"Unsupported daily source: {daily_source}")
         self.daily_source = daily_source

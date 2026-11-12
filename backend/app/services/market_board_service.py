@@ -11,6 +11,7 @@ import requests
 
 from app.config import settings
 from app.services.market_request_guard import install_akshare_request_guard
+from app.services.collection_control import require_data_collection
 
 
 def _number(value: Any) -> float | None:
@@ -62,6 +63,7 @@ class MarketBoardService:
         return list(rows.values()) if isinstance(rows, dict) else rows
 
     def _cached(self, key: tuple[Any, ...], loader: Callable[[], dict[str, Any]], ttl: int) -> dict[str, Any]:
+        require_data_collection()
         with self.lock:
             cached = self.cache.get(key)
             if cached and self.clock() - cached[0] < ttl:

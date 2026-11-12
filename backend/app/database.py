@@ -37,6 +37,33 @@ def _upgrade_existing_schema() -> None:
     inspector = inspect(engine)
     table_names = set(inspector.get_table_names())
     with engine.begin() as connection:
+        if "market_subscriptions" in table_names:
+            existing = {column["name"] for column in inspector.get_columns("market_subscriptions")}
+            for name, ddl_type in {"initial_trade_date": "DATE", "initial_status": "VARCHAR(16) NOT NULL DEFAULT 'pending'",
+                                   "initial_attempted_at": "TIMESTAMPTZ" if engine.dialect.name == "postgresql" else "TIMESTAMP",
+                                   "initial_error": "TEXT"}.items():
+                if name not in existing:
+                    connection.execute(text(f"ALTER TABLE market_subscriptions ADD COLUMN {name} {ddl_type}"))
+        if "market_snapshot" in table_names:
+            existing = {column["name"] for column in inspector.get_columns("market_snapshot")}
+            for name, ddl_type in {"trade_date": "DATE", "source": "VARCHAR(64) NOT NULL DEFAULT 'unknown'", "source_clock": "VARCHAR(8)",
+                                   "source_time": "TIMESTAMPTZ" if engine.dialect.name == "postgresql" else "TIMESTAMP"}.items():
+                if name not in existing:
+                    connection.execute(text(f"ALTER TABLE market_snapshot ADD COLUMN {name} {ddl_type}"))
+            connection.execute(text("CREATE INDEX IF NOT EXISTS ix_market_snapshot_trade_date ON market_snapshot (trade_date)"))
+        for table in ("kline_daily", "kline_intraday"):
+            if table not in table_names:
+                continue
+            existing = {column["name"] for column in inspector.get_columns(table)}
+            for name, ddl_type in {
+                "updated_at": "TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP",
+                "source_time": "TIMESTAMP",
+                "is_final": "BOOLEAN NOT NULL DEFAULT TRUE",
+                "adjustment": "VARCHAR(16) NOT NULL DEFAULT 'none'",
+            }.items():
+                if name not in existing:
+                    timestamp_type = ddl_type.replace("TIMESTAMP", "TIMESTAMPTZ", 1) if engine.dialect.name == "postgresql" else ddl_type
+                    connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {timestamp_type}"))
         if "news" in table_names:
             existing = {column["name"] for column in inspector.get_columns("news")}
             columns = {

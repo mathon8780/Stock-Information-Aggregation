@@ -8,6 +8,8 @@ from email.utils import parsedate_to_datetime
 from functools import wraps
 from typing import Any, Callable
 
+from app.services.collection_control import require_data_collection
+
 
 class SourceBlockedError(RuntimeError):
     def __init__(self, message: str, retry_after_seconds: float = 2700):
@@ -78,6 +80,7 @@ class RequestThrottle:
         self.requests = 0
 
     def call(self, function: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        require_data_collection()
         with self.lock:
             if self.clock() < self.blocked_until:
                 raise SourceBlockedError("数据源处于风控冷却期，请稍后续采", self.blocked_until - self.clock())
@@ -88,6 +91,7 @@ class RequestThrottle:
                 remaining = self.last_finished + delay - self.clock()
                 if remaining > 0:
                     self.sleep(remaining)
+            require_data_collection()
             self.requests += 1
             try:
                 response = function(*args, **kwargs)

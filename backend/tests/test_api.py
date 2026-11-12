@@ -10,6 +10,7 @@ os.environ["STARTUP_SYNC_ENABLED"] = "false"
 os.environ["NEWS_AUTO_SYNC_ENABLED"] = "false"
 os.environ["PUSH_MESSAGE_ENABLED"] = "false"
 
+import pytest
 import pandas as pd
 from fastapi.testclient import TestClient
 from sqlalchemy import event
@@ -17,13 +18,28 @@ from sqlalchemy import event
 from app.api import router as api_router
 from app.main import app
 from app.database import Base, SessionLocal, engine
-from app.models import CollectionJob, KlineDaily, KlineIntraday, News, Notification, PaperAccount, PaperWatchlist, Stock, TradingAdvice, Watchlist
+from app.models import MarketSubscription, CollectionJob, KlineDaily, KlineIntraday, News, Notification, PaperAccount, PaperWatchlist, Stock, TradingAdvice, Watchlist
 from app.services import ingest_service, news_auto_sync_service, real_collector_service, watch_stock_sync_service
 from app.services.event_bus import publish_event, subscribe, unsubscribe
 from app.services.news_collector_service import NewsCollector, OpenAICompatibleNewsFormatter
 from app.services.push_message_service import render_notification_markdown
 from app.services.real_collector_service import AkshareCollector
 from app.services.market_history_lock import history_import_lock
+
+
+
+@pytest.fixture(autouse=True)
+def isolated_api_database():
+    assert engine.dialect.name == "sqlite"
+    Base.metadata.drop_all(bind=engine)
+    Base.metadata.create_all(bind=engine)
+
+
+def seed_market_fixture():
+    # 历史行情仅作为分析/新闻回归的本地夹具，不通过已停用的采集入口生成。
+    with SessionLocal() as db:
+        result = api_router.AkshareCollector().bootstrap(db)
+    return result
 
 
 class FakeAkshare:
@@ -159,7 +175,8 @@ def test_health_and_real_bootstrap(monkeypatch):
         assert health.status_code == 200
         assert health.json()["status"] == "ok"
         bootstrap = client.post("/api/v1/collector/real/bootstrap")
-        assert bootstrap.status_code == 200
+        seed_market_fixture()
+        assert bootstrap.status_code == 410
         market = client.get("/api/v1/market/snapshot?page_size=10")
         assert market.status_code == 200
         assert market.json()["total"] > 0
@@ -354,7 +371,7 @@ def test_watch_stock_sync_does_not_rerun_terminal_job(monkeypatch):
 def test_trigger_analysis_for_real_watch_stock(monkeypatch):
     monkeypatch.setattr(api_router, "AkshareCollector", lambda: AkshareCollector(FakeAkshare(), sleep_fn=lambda _: None))
     with TestClient(app) as client:
-        client.post("/api/v1/collector/real/bootstrap")
+        seed_market_fixture()
         response = client.post("/api/v1/analysis/300308.SZ")
         assert response.status_code == 200
         assert response.json()["signal"] in {"重点关注", "谨慎买入", "持有", "减仓", "回避"}
@@ -363,7 +380,7 @@ def test_trigger_analysis_for_real_watch_stock(monkeypatch):
 def test_trigger_watchlist_analysis_route_is_not_shadowed(monkeypatch):
     monkeypatch.setattr(api_router, "AkshareCollector", lambda: AkshareCollector(FakeAkshare(), sleep_fn=lambda _: None))
     with TestClient(app) as client:
-        client.post("/api/v1/collector/real/bootstrap")
+        seed_market_fixture()
         response = client.post("/api/v1/analysis/watchlist")
         assert response.status_code == 200
         body = response.json()
@@ -375,7 +392,8 @@ def test_add_watch_auto_triggers_analysis(monkeypatch):
     monkeypatch.setattr(api_router, "AkshareCollector", lambda: AkshareCollector(FakeInfoAkshare(), sleep_fn=lambda _: None))
     monkeypatch.setattr(watch_stock_sync_service, "AkshareCollector", lambda: AkshareCollector(FakeInfoAkshare(), sleep_fn=lambda _: None, backoff_seconds=[]))
     with TestClient(app) as client:
-        client.post("/api/v1/collector/real/full-market-history?days=365&limit=1")
+        with SessionLocal() as seed_db:
+            api_router.AkshareCollector().collect_full_market_history(seed_db, days=365, limit=1)
         with SessionLocal() as db:
             stock = db.query(Stock).filter(Stock.code == "600000.SH").one()
             db.query(Watchlist).filter(Watchlist.stock_id == stock.id).delete()
@@ -387,33 +405,34 @@ def test_add_watch_auto_triggers_analysis(monkeypatch):
         body = response.json()
         assert body["status"] == "created"
         assert body["analysis_status"] == "success"
-        assert body["sync_status"] == "queued"
+        assert body["sync_status"] == "scheduled"
         assert body["latest_advice"]["code"] == "600000.SH"
 
         with SessionLocal() as db:
             stock = db.query(Stock).filter(Stock.code == "600000.SH").one()
             assert db.query(TradingAdvice).filter(TradingAdvice.stock_id == stock.id).count() >= 1
             jobs = db.query(CollectionJob).filter(CollectionJob.job_type == "watch_stock_sync").all()
-            assert any((job.requested_payload or {}).get("code") == "600000.SH" for job in jobs)
+            assert jobs == []
+            assert db.query(MarketSubscription).filter(MarketSubscription.stock_id == stock.id).count() == 1
 
 
 def test_add_watch_resolves_missing_stock_and_syncs_required_data(monkeypatch):
     monkeypatch.setattr(api_router, "AkshareCollector", lambda: AkshareCollector(FakeResolveAkshare(), sleep_fn=lambda _: None, backoff_seconds=[]))
     monkeypatch.setattr(watch_stock_sync_service, "AkshareCollector", lambda: AkshareCollector(FakeResolveAkshare(), sleep_fn=lambda _: None, backoff_seconds=[]))
     with TestClient(app) as client:
-        client.post("/api/v1/collector/real/bootstrap")
+        seed_market_fixture()
         response = client.post("/api/v1/watchlist", json={"code": "300999"})
         assert response.status_code == 200
         body = response.json()
         assert body["status"] == "created"
         assert body["item"]["code"] == "300999.SZ"
-        assert body["sync_status"] == "queued"
+        assert body["sync_status"] == "scheduled"
 
     with SessionLocal() as db:
         stock = db.query(Stock).filter(Stock.code == "300999.SZ").one()
         assert db.query(Watchlist).filter(Watchlist.stock_id == stock.id).count() == 1
-        assert db.query(KlineDaily).filter(KlineDaily.stock_id == stock.id).count() > 0
-        assert db.query(CollectionJob).filter(CollectionJob.job_type == "watch_stock_sync").order_by(CollectionJob.id.desc()).first().status == "success"
+        assert db.query(KlineDaily).filter(KlineDaily.stock_id == stock.id).count() == 0
+        assert db.query(CollectionJob).filter(CollectionJob.job_type == "watch_stock_sync").count() == 0
 
 
 def test_add_paper_watch_queues_attention_sync_without_dashboard_watchlist(monkeypatch):
@@ -450,7 +469,7 @@ def test_add_paper_watch_queues_attention_sync_without_dashboard_watchlist(monke
         assert response.status_code == 200
         body = response.json()
         assert body["status"] == "created"
-        assert body["sync_status"] == "queued"
+        assert body["sync_status"] == "scheduled"
 
         dashboard_watchlist = client.get("/api/v1/watchlist")
         assert dashboard_watchlist.status_code == 200
@@ -460,25 +479,11 @@ def test_add_paper_watch_queues_attention_sync_without_dashboard_watchlist(monke
         stock = db.query(Stock).filter(Stock.code == "300502.SZ").one()
         assert db.query(Watchlist).filter(Watchlist.stock_id == stock.id).count() == 0
         assert db.query(PaperWatchlist).filter(PaperWatchlist.stock_id == stock.id).count() == 1
-        assert db.query(KlineDaily).filter(KlineDaily.stock_id == stock.id).count() == 30
-        assert db.query(KlineIntraday).filter(KlineIntraday.stock_id == stock.id, KlineIntraday.period_minutes == 1).count() == 2
-        assert db.query(KlineIntraday).filter(KlineIntraday.stock_id == stock.id, KlineIntraday.period_minutes == 5).count() == 20
-        job = db.query(CollectionJob).filter(CollectionJob.job_type == "watch_stock_sync").order_by(CollectionJob.id.desc()).first()
-        assert job is not None
-        assert job.status == "success"
-        steps = job.result_summary["steps"]
-        assert steps["daily_kline"]["result"]["days"] == 365
-        assert steps["intraday_1m"]["result"]["trading_days"] == 1
-        assert steps["intraday_1m"]["result"]["period_minutes"] == 1
-        assert steps["intraday_watch_period"]["result"]["trading_days"] == 10
-        assert steps["intraday_watch_period"]["result"]["period_minutes"] == 5
-        assert any(
-            event_type == "paper_watchlist.updated"
-            and payload.get("code") == "300502.SZ"
-            and payload.get("action") == "synced"
-            and payload.get("status") == "success"
-            for event_type, payload in published_events
-        )
+        assert db.query(KlineDaily).filter(KlineDaily.stock_id == stock.id).count() == 0
+        assert db.query(KlineIntraday).filter(KlineIntraday.stock_id == stock.id).count() == 0
+        assert db.query(CollectionJob).filter(CollectionJob.job_type == "watch_stock_sync").count() == 0
+        subscription = db.query(MarketSubscription).filter(MarketSubscription.stock_id == stock.id).one()
+        assert subscription.scope.startswith("paper:")
 
 
 def test_batch_collectors_treat_paper_watchlist_as_attention_targets(monkeypatch):
@@ -514,8 +519,9 @@ def test_remove_watch_keeps_collected_kline_data(monkeypatch):
     monkeypatch.setattr(api_router, "AkshareCollector", lambda: AkshareCollector(FakeAkshare(), sleep_fn=lambda _: None, backoff_seconds=[]))
     monkeypatch.setattr(real_collector_service, "_intraday_window", lambda trading_days: (datetime(2026, 5, 1, 9, 30), datetime(2026, 5, 12, 15, 0)))
     with TestClient(app) as client:
-        client.post("/api/v1/collector/real/bootstrap")
-        client.post("/api/v1/collector/real/intraday")
+        seed_market_fixture()
+        with SessionLocal() as seed_db:
+            api_router.AkshareCollector().collect_intraday(seed_db)
         with SessionLocal() as db:
             stock = db.query(Stock).filter(Stock.code == "300308.SZ").one()
             daily_count = db.query(KlineDaily).filter(KlineDaily.stock_id == stock.id).count()
@@ -533,71 +539,10 @@ def test_remove_watch_keeps_collected_kline_data(monkeypatch):
         assert db.query(KlineIntraday).filter(KlineIntraday.stock_id == stock.id).count() == intraday_count
 
 
-def test_collect_and_query_watchlist_intraday_5m(monkeypatch):
-    monkeypatch.setattr(api_router, "AkshareCollector", lambda: AkshareCollector(FakeAkshare(), sleep_fn=lambda _: None))
-    monkeypatch.setattr(real_collector_service, "_intraday_window", lambda trading_days: (datetime(2026, 5, 1, 9, 30), datetime(2026, 5, 12, 15, 0)))
-    with TestClient(app) as client:
-        client.post("/api/v1/collector/real/bootstrap")
-        response = client.post("/api/v1/collector/real/intraday")
-        assert response.status_code == 200
-        assert response.json()["inserted"] == 100
-        assert response.json()["failed"] == 0
-
-        intraday = client.get("/api/v1/stocks/300308.SZ/intraday?period=5&days=10")
-        assert intraday.status_code == 200
-        body = intraday.json()
-        assert body["total"] == 20
-        assert body["items"][0]["period_minutes"] == 5
-        assert body["items"][0]["bar_time"] == "2026-05-03T09:35:00"
-        assert body["items"][-1]["bar_time"] == "2026-05-12T09:40:00"
 
 
-def test_collect_single_stock_intraday_for_detail_page(monkeypatch):
-    published_events: list[tuple[str, dict]] = []
-    monkeypatch.setattr(api_router, "AkshareCollector", lambda: AkshareCollector(FakeAkshare(), sleep_fn=lambda _: None))
-    monkeypatch.setattr(ingest_service, "publish_event", lambda event_type, payload=None: published_events.append((event_type, payload or {})))
-    monkeypatch.setattr(real_collector_service, "_intraday_window", lambda trading_days: (datetime(2026, 5, 1, 9, 30), datetime(2026, 5, 12, 15, 0)))
-    with TestClient(app) as client:
-        client.post("/api/v1/collector/real/bootstrap")
-        response = client.post("/api/v1/collector/real/intraday/300308.SZ?period=1&trading_days=1")
-        assert response.status_code == 200
-        body = response.json()
-        assert body["code"] == "300308.SZ"
-        assert body["period_minutes"] == 1
-        assert body["inserted"] + body["updated"] == 2
-
-        intraday = client.get("/api/v1/stocks/300308.SZ/intraday?period=1&days=1").json()
-        assert intraday["total"] == 2
-        assert intraday["items"][-1]["bar_time"] == "2026-05-12T09:40:00"
-
-        other = client.get("/api/v1/stocks/300502.SZ/intraday?period=1&days=1").json()
-        assert other["total"] == 0
-
-        intraday_event = next(payload for event_type, payload in published_events if event_type == "intraday.updated")
-        assert intraday_event["code"] == "300308.SZ"
-        assert intraday_event["codes"] == ["300308.SZ"]
-        assert intraday_event["period_minutes"] == 1
 
 
-def test_collect_single_stock_daily_kline_for_detail_page(monkeypatch):
-    monkeypatch.setattr(api_router, "AkshareCollector", lambda: AkshareCollector(FakeAkshare(), sleep_fn=lambda _: None))
-    with TestClient(app) as client:
-        client.post("/api/v1/collector/real/bootstrap")
-        with SessionLocal() as db:
-            stock = db.query(Stock).filter(Stock.code == "300308.SZ").one()
-            db.query(KlineDaily).filter(KlineDaily.stock_id == stock.id).delete()
-            db.commit()
-
-        response = client.post("/api/v1/collector/real/daily-kline/300308.SZ?days=365")
-        assert response.status_code == 200
-        body = response.json()
-        assert body["code"] == "300308.SZ"
-        assert body["days"] == 365
-        assert body["inserted"] == 30
-        assert body["failed"] == 0
-
-        daily = client.get("/api/v1/stocks/300308.SZ/kline?limit=365").json()
-        assert daily["total"] == 30
 
 
 def test_intraday_query_limit_scales_for_minute_periods():
@@ -606,118 +551,22 @@ def test_intraday_query_limit_scales_for_minute_periods():
     assert api_router._intraday_query_limit(days=10, period_minutes=5) >= 1200
 
 
-def test_collect_full_market_history_persists_all_spot_stocks(monkeypatch):
-    monkeypatch.setattr(api_router, "AkshareCollector", lambda: AkshareCollector(FakeAkshare(), sleep_fn=lambda _: None))
-    with TestClient(app) as client:
-        response = client.post("/api/v1/collector/real/full-market-history?days=365")
-        assert response.status_code == 200
-        body = response.json()
-        assert body["total_targets"] == 2
-        assert body["processed"] == 2
-        assert body["inserted"] + body["updated"] == 60
-        assert body["failed"] == 0
-
-        first = client.get("/api/v1/stocks/300308.SZ/kline?limit=40")
-        second = client.get("/api/v1/stocks/300502.SZ/kline?limit=40")
-        assert first.status_code == 200
-        assert second.status_code == 200
-        assert first.json()["total"] == 30
-        assert second.json()["total"] == 30
 
 
-def test_collect_full_market_history_uses_exchange_code_list_when_spot_is_unavailable(monkeypatch):
-    monkeypatch.setattr(api_router, "AkshareCollector", lambda: AkshareCollector(FakeInfoAkshare(), sleep_fn=lambda _: None))
-    with TestClient(app) as client:
-        response = client.post("/api/v1/collector/real/full-market-history?days=365")
-        assert response.status_code == 200
-        body = response.json()
-        assert body["total_targets"] == 3
-        assert body["processed"] == 3
-        assert body["failed"] == 0
-
-        bj = client.get("/api/v1/stocks/920000.BJ/kline?limit=40")
-        assert bj.status_code == 200
-        assert bj.json()["total"] == 30
 
 
-def test_collect_full_market_history_prefers_eastmoney_for_bulk_import(monkeypatch):
-    fake = FakeBulkDailyAkshare()
-    monkeypatch.setattr(api_router, "AkshareCollector", lambda: AkshareCollector(fake, sleep_fn=lambda _: None))
-    with TestClient(app) as client:
-        response = client.post("/api/v1/collector/real/full-market-history?days=365&limit=1")
-        assert response.status_code == 200
-        body = response.json()
-        assert body["total_targets"] == 1
-        assert body["processed"] == 1
-        assert body["failed"] == 0
-        assert fake.hist_called is True
 
 
-def test_start_full_market_history_uses_background_entrypoint(monkeypatch):
-    fake = FakeBulkDailyAkshare()
-    monkeypatch.setattr(api_router, "AkshareCollector", lambda: AkshareCollector(fake, sleep_fn=lambda _: None))
-    with TestClient(app) as client:
-        response = client.post("/api/v1/collector/real/full-market-history/start?days=365&limit=1")
-        assert response.status_code == 200
-        body = response.json()
-        assert body["status"] == "started"
-        assert body["job_type"] == "full_market_daily_kline"
-        assert body["limit"] == 1
-
-        first = client.get("/api/v1/stocks/600000.SH/kline?limit=40")
-        assert first.status_code == 200
-        assert first.json()["total"] == 30
 
 
-def test_bulk_endpoints_refuse_a_running_cli_import():
-    with TestClient(app) as client, history_import_lock():
-        for endpoint in ("full-market-history", "missing-daily-kline"):
-            response = client.post(f"/api/v1/collector/real/{endpoint}/start")
-            assert response.status_code == 200
-            assert response.json()["status"] == "already_running"
-            response = client.post(f"/api/v1/collector/real/{endpoint}")
-            assert response.status_code == 409
 
 
-def test_start_missing_daily_kline_only_fills_targets_without_daily_kline(monkeypatch):
-    Base.metadata.drop_all(bind=engine)
-    Base.metadata.create_all(bind=engine)
-    monkeypatch.setattr(api_router, "AkshareCollector", lambda: AkshareCollector(FakeInfoAkshare(), sleep_fn=lambda _: None))
-
-    with SessionLocal() as db:
-        stock = Stock(code="600000.SH", name="浦发银行", market="SH", security_type="stock")
-        db.add(stock)
-        db.flush()
-        db.add(KlineDaily(stock_id=stock.id, trade_date=date(2026, 4, 1), close=1, source="test"))
-        db.commit()
-
-    with TestClient(app) as client:
-        response = client.post("/api/v1/collector/real/missing-daily-kline/start?days=365")
-        assert response.status_code == 200
-        body = response.json()
-        assert body["status"] == "started"
-        assert body["job_type"] == "missing_daily_kline"
-
-    with SessionLocal() as db:
-        existing = db.query(Stock).filter(Stock.code == "600000.SH").one()
-        assert db.query(KlineDaily).filter(KlineDaily.stock_id == existing.id).count() == 1
-
-        missing_filled = db.query(Stock).filter(Stock.code.in_(("000001.SZ", "920000.BJ"))).all()
-        assert len(missing_filled) == 2
-        assert sum(db.query(KlineDaily).filter(KlineDaily.stock_id == row.id).count() for row in missing_filled) == 60
-
-        job = db.query(CollectionJob).filter(CollectionJob.job_type == "missing_daily_kline").order_by(CollectionJob.id.desc()).first()
-        assert job is not None
-        assert job.status == "success"
-        assert job.result_summary["total_targets"] == 2
-        assert job.result_summary["processed"] == 2
-        assert job.result_summary["failed"] == 0
 
 
 def test_advice_summary_uses_bounded_queries(monkeypatch):
     monkeypatch.setattr(api_router, "AkshareCollector", lambda: AkshareCollector(FakeAkshare(), sleep_fn=lambda _: None))
     with TestClient(app) as client:
-        client.post("/api/v1/collector/real/bootstrap")
+        seed_market_fixture()
         statements: list[str] = []
 
         def before_cursor_execute(conn, cursor, statement, parameters, context, executemany):
@@ -743,7 +592,7 @@ def test_settings_watchlist_limit_is_20():
         assert response.json()["news"]["llm_provider"] == "deepseek"
         assert response.json()["news"]["api_base_url"] == "https://api.deepseek.com"
         assert response.json()["news"]["api_key_configured"] is False
-        assert response.json()["startup_sync"]["enabled"] is False
+        assert response.json()["collection"]["period_minutes"] == 1
 
 
 class FakeNewsFetcher:
@@ -861,7 +710,7 @@ def test_collect_real_news_without_key_stores_pending_metadata(monkeypatch):
         ),
     )
     with TestClient(app) as client:
-        client.post("/api/v1/collector/real/bootstrap")
+        seed_market_fixture()
         response = client.post("/api/v1/collector/real/news?limit=5")
         assert response.status_code == 200
         body = response.json()
@@ -891,7 +740,7 @@ def test_collect_real_news_with_deepseek_summary(monkeypatch):
     )
     monkeypatch.setattr(api_router, "AkshareCollector", lambda: AkshareCollector(FakeAkshare(), sleep_fn=lambda _: None))
     with TestClient(app) as client:
-        client.post("/api/v1/collector/real/bootstrap")
+        seed_market_fixture()
         response = client.post("/api/v1/collector/real/news?limit=5")
         assert response.status_code == 200
         assert response.json()["inserted"] == 1
@@ -1055,7 +904,7 @@ def test_simplify_pending_news_updates_existing_metadata(monkeypatch):
         ),
     )
     with TestClient(app) as client:
-        client.post("/api/v1/collector/real/bootstrap")
+        seed_market_fixture()
         client.post("/api/v1/collector/real/news?limit=5")
         pending = client.get("/api/v1/news").json()["items"][0]
         assert pending["simplification_status"] == "pending"
@@ -1094,7 +943,7 @@ def test_simplify_pending_news_marks_invalid_llm_response_failed(monkeypatch):
         ),
     )
     with TestClient(app) as client:
-        client.post("/api/v1/collector/real/bootstrap")
+        seed_market_fixture()
         client.post("/api/v1/collector/real/news?limit=5")
 
         monkeypatch.setattr(
@@ -1140,3 +989,18 @@ def test_auto_sync_once_stores_pending_without_llm(monkeypatch):
     with SessionLocal() as db:
         row = db.query(News).order_by(News.id.desc()).first()
         assert row.simplification_status == "pending"
+
+@pytest.mark.parametrize("path", [
+    "/collector/real/intraday", "/collector/real/intraday/300308.SZ",
+    "/collector/real/daily-kline/300308.SZ", "/collector/real/history",
+    "/collector/real/full-market-history", "/collector/real/full-market-history/start",
+    "/collector/real/missing-daily-kline", "/collector/real/missing-daily-kline/start",
+])
+def test_retired_collectors_cannot_bypass_today_subscription_policy(path):
+    with TestClient(app) as client:
+        response = client.post("/api/v1" + path)
+        assert response.status_code == 410
+        assert response.json()["code"] == "collector_retired"
+    with SessionLocal() as db:
+        assert db.query(KlineDaily).count() == 0
+        assert db.query(KlineIntraday).count() == 0
