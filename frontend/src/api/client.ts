@@ -3,6 +3,7 @@ import type { Advice, CollectionJob, IntradayKline, Kline, NewsItem, NewsLlmConf
 import type { BoardKind, BoardResult, MarketBoard } from '../types';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1';
+export const PAPER_ADMIN_TOKEN_KEY = 'market-agent.paper-admin.token';
 
 export class ApiError extends Error {
   status: number;
@@ -39,14 +40,14 @@ export const api = {
   boards: (kind: BoardKind = 'industry') => request<BoardResult<MarketBoard>>(`/market/boards?kind=${kind}`),
   boardConstituents: (code: string, page = 1, sortOrder = 'desc') => request<BoardResult<Snapshot>>(`/market/boards/${encodeURIComponent(code)}/constituents?page=${page}&page_size=20&sort_order=${sortOrder}`),
   settings: () => request<Record<string, any>>('/settings'),
-  setDataCollection: (enabled: boolean) => request<{ enabled: boolean }>('/settings/data-collection', { method: 'PUT', body: JSON.stringify({ enabled }) }),
+  setDataCollection: (enabled: boolean, token: string) => request<{ enabled: boolean }>('/settings/data-collection', { method: 'PUT', headers: paperAuth(token), body: JSON.stringify({ enabled }) }),
   collectionStatus: () => request<import('../types').CollectionStatus>('/settings/collection'),
-  updateCollection: (payload: Partial<Record<import('../types').CollectionTask | 'sina' | 'tencent', boolean>>) => request<import('../types').CollectionStatus>('/settings/collection', { method: 'PUT', body: JSON.stringify(payload) }),
-  runCollection: (task: 'all' | 'indices' | 'watchlist' | 'closing_snapshot' = 'all') => request('/settings/collection/run?task=' + task, { method: 'POST' }),
+  updateCollection: (payload: Partial<Record<import('../types').CollectionTask | 'sina' | 'tencent', boolean>>, token: string) => request<import('../types').CollectionStatus>('/settings/collection', { method: 'PUT', headers: paperAuth(token), body: JSON.stringify(payload) }),
+  runCollection: (task: 'all' | 'indices' | 'watchlist' | 'closing_snapshot', token: string) => request<{ status: 'scheduled' }>('/settings/collection/run?task=' + task, { method: 'POST', headers: paperAuth(token) }),
   paperIntraday: (code: string, token: string) => request<Paged<IntradayKline>>(`/paper/stocks/${encodeURIComponent(code)}/intraday`, { headers: paperAuth(token) }),
   newsLlmConfig: () => request<NewsLlmConfig>('/news-llm-config'),
-  updateNewsLlmConfig: (payload: NewsLlmConfigPayload) => request<NewsLlmConfig>('/news-llm-config', { method: 'PUT', body: JSON.stringify(payload) }),
-  validateNewsLlmConfig: () => request<NewsLlmKeyStatus>('/news-llm-config/validate', { method: 'POST' }),
+  updateNewsLlmConfig: (payload: NewsLlmConfigPayload, token: string) => request<NewsLlmConfig>('/news-llm-config', { method: 'PUT', headers: paperAuth(token), body: JSON.stringify(payload) }),
+  validateNewsLlmConfig: (token: string) => request<NewsLlmKeyStatus>('/news-llm-config/validate', { method: 'POST', headers: paperAuth(token) }),
   stocks: (q: string, securityType = 'stock') => {
     const params = new URLSearchParams();
     if (q.trim()) params.set('q', q.trim());
@@ -69,12 +70,13 @@ export const api = {
   updateWatch: (code: string, payload: Partial<Pick<WatchItem, 'alert_enabled' | 'alert_threshold_pct' | 'strategy_push_enabled' | 'display_order'>>) =>
     request(`/watchlist/${code}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   removeWatch: (code: string) => request(`/watchlist/${code}`, { method: 'DELETE' }),
-  collectNews: () => request('/collector/real/news', { method: 'POST' }),
-  simplifyPendingNews: (limit = 30) => request(`/news/simplify-pending?limit=${limit}`, { method: 'POST' }),
+  collectNews: (token: string) => request('/collector/real/news', { method: 'POST', headers: paperAuth(token) }),
+  simplifyPendingNews: (limit: number, token: string) => request(`/news/simplify-pending?limit=${limit}`, { method: 'POST', headers: paperAuth(token) }),
   jobs: (limit = 50) => request<Paged<CollectionJob>>(`/collection-jobs?limit=${limit}`),
-  notifications: (notificationType?: string) =>
-    request<Paged<NotificationItem>>(`/notifications?limit=100${notificationType ? `&notification_type=${encodeURIComponent(notificationType)}` : ''}`),
-  paperAccounts: () => request<Paged<PaperAccount>>('/paper/accounts'),
+  notifications: (notificationType?: string, token?: string) =>
+    request<Paged<NotificationItem>>(`/notifications?limit=100${notificationType ? `&notification_type=${encodeURIComponent(notificationType)}` : ''}`,
+      token ? { headers: paperAuth(token) } : undefined),
+  paperAccounts: () => request<Paged<Pick<PaperAccount, 'id' | 'owner_name'>>>('/paper/accounts'),
   createPaperAccountCaptcha: (payload: { phone: string }) => request<PaperAccountCaptcha>('/paper/account-captchas', { method: 'POST', body: JSON.stringify(payload) }),
   createPaperAccount: (payload: { owner_name: string; password: string; phone: string; captcha_id: string; captcha_code: string }) => request<PaperAccount>('/paper/accounts', { method: 'POST', body: JSON.stringify(payload) }),
   loginPaperAccount: (payload: { owner_name: string; password: string }) => request<{ token: string; account: PaperAccount }>('/paper/sessions', { method: 'POST', body: JSON.stringify(payload) }),
@@ -143,9 +145,9 @@ export function formatCompact(value?: number | null): string {
   if (Math.abs(value) >= 10000) return `${formatNumber(value / 10000, 2)} 万`;
   return formatNumber(value, 0);
 }
-export function formatTime(value?: string | null): string {
+export function formatTime(value?: string | null, timeZone?: string): string {
   if (!value) return '-';
-  return new Date(value).toLocaleString('zh-CN', { hour12: false });
+  return new Date(value).toLocaleString('zh-CN', { hour12: false, timeZone });
 }
 export function changeColor(value?: number | null): string {
   if (value === null || value === undefined) return '#57606a';

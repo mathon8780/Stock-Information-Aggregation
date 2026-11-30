@@ -1,7 +1,7 @@
 import { ReloadOutlined } from '@ant-design/icons';
 import { Button, Card, Empty, Modal, Pagination, Spin, Tag, message } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, formatTime } from '../api/client';
+import { ApiError, api, formatTime, PAPER_ADMIN_TOKEN_KEY } from '../api/client';
 import PageHeader from '../components/PageHeader';
 import NotificationsToolbar from '../features/notifications/NotificationsToolbar';
 import { useBackendEvents } from '../hooks/useBackendEvents';
@@ -14,6 +14,7 @@ const statusLabels: Record<string, string> = {
   skipped: '已跳过',
 };
 export default function Notifications() {
+  const [adminToken, setAdminToken] = useState(() => localStorage.getItem(PAPER_ADMIN_TOKEN_KEY) ?? '');
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [notificationType, setNotificationType] = useState<string>();
   const [applied, setApplied] = useState<string>();
@@ -26,18 +27,27 @@ export default function Notifications() {
       const id = ++generation.current;
       if (showSpinner) setLoading(true);
       try {
-        const result = await api.notifications(applied);
+        const result = await api.notifications(applied, adminToken);
         if (id === generation.current) {
           setItems(result.items);
           setPage(1);
         }
       } catch (error) {
+        if (id === generation.current && adminToken && error instanceof ApiError && error.status === 401) {
+          localStorage.removeItem(PAPER_ADMIN_TOKEN_KEY);
+          setAdminToken('');
+          setNotificationType(undefined);
+          setApplied(undefined);
+          setSelected(null);
+          setItems([]);
+          return;
+        }
         if (id === generation.current) message.error(error instanceof Error ? error.message : '加载失败');
       } finally {
         if (id === generation.current) setLoading(false);
       }
     },
-    [applied],
+    [adminToken, applied],
   );
   useEffect(() => {
     void load();
@@ -45,12 +55,12 @@ export default function Notifications() {
       generation.current++;
     };
   }, [load]);
-  useBackendEvents(['notifications.updated'], () => load(false));
+  useBackendEvents(['notifications.updated', 'paper_order.updated', 'paper_trade.filled'], () => load(false), 250, adminToken);
   return (
     <>
       <PageHeader
         title="通知中心"
-        description="查看策略、资讯、行情异动与模拟交易的推送记录"
+        description={adminToken ? '查看策略、资讯、行情异动与模拟交易的推送记录' : '查看策略、资讯与行情通知。模拟交易通知需要管理员登录。'}
         extra={
           <Button icon={<ReloadOutlined />} onClick={() => void load()}>
             刷新
@@ -61,6 +71,7 @@ export default function Notifications() {
         <NotificationsToolbar
           notificationType={notificationType}
           setNotificationType={setNotificationType}
+          includePaper={Boolean(adminToken)}
           onApply={() => {
             setPage(1);
             if (applied === notificationType) void load();

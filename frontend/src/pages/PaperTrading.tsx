@@ -4,7 +4,7 @@ import type { ColumnsType } from 'antd/es/table';
 import ReactECharts from 'echarts-for-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { api, formatNumber, formatTime } from '../api/client';
+import { api, formatNumber, formatTime, PAPER_ADMIN_TOKEN_KEY } from '../api/client';
 import PageHeader from '../components/PageHeader';
 import PaperAdmin from './PaperAdmin';
 import PriceText from '../components/PriceText';
@@ -18,7 +18,6 @@ import { useThemeMode } from '../theme/ThemeModeContext';
 import type { IntradayKline, PaperAccount, PaperAccountCaptcha, PaperCashFlow, PaperEquityPoint, PaperOrder, PaperPerformanceCalendarDay, PaperPerformanceSummary, PaperPosition, PaperQuote, PaperStockPerformance, PaperSummary, PaperTrade, PaperWatchItem } from '../types';
 
 const PAPER_TOKEN_KEY = 'market-agent.paper-trading.token';
-const PAPER_ADMIN_TOKEN_KEY = 'market-agent.paper-admin.token';
 
 type AuthTabKey = 'login' | 'create' | 'admin';
 type AccountFormValues = { owner_name: string; password: string };
@@ -76,7 +75,7 @@ export default function PaperTrading() {
   const [token, setToken] = useState(() => localStorage.getItem(PAPER_TOKEN_KEY) ?? '');
   const [adminToken, setAdminToken] = useState(() => localStorage.getItem(PAPER_ADMIN_TOKEN_KEY) ?? '');
   const [authTab, setAuthTab] = useState<AuthTabKey>('login');
-  const [registeredAccounts, setRegisteredAccounts] = useState<PaperAccount[]>([]);
+  const [registeredAccounts, setRegisteredAccounts] = useState<Pick<PaperAccount, 'id' | 'owner_name'>[]>([]);
   const [accountsLoading, setAccountsLoading] = useState(false);
   const [loading, setLoading] = useState(Boolean(token));
   const [submitting, setSubmitting] = useState(false);
@@ -369,7 +368,7 @@ export default function PaperTrading() {
     if (!shouldRefreshPaperIntraday(event)) return;
     const code = paperIntradayRefreshCode(event, selectedWatchCodeForChart);
     if (code) void loadIntraday(code);
-  });
+  }, 250, token);
 
   const login = async (values: AccountFormValues) => {
     setSubmitting(true);
@@ -829,7 +828,7 @@ export default function PaperTrading() {
     { title: '金额', width: 110, align: 'right', render: (_: unknown, row) => <PriceText value={row.amount} /> },
     { title: '余额', width: 120, align: 'right', render: (_: unknown, row) => formatNumber(row.cash_balance_after, 2) },
     { title: '备注', dataIndex: 'remark', width: 160 },
-    { title: '时间', width: 170, render: (_: unknown, row) => formatTime(row.created_at) },
+    { title: '北京时间', width: 170, render: (_: unknown, row) => formatTime(row.created_at, 'Asia/Shanghai') },
   ], []);
 
   if (adminToken) return <PaperAdmin onSessionCleared={() => setAdminToken('')} />;
@@ -1105,7 +1104,9 @@ export default function PaperTrading() {
                 </div>
                 <div className="paper-quote-row">
                   <Typography.Text type="secondary">价格来源</Typography.Text>
-                  <Tag color={quote?.is_realtime ? 'green' : 'gold'}>{quote?.price_source ?? '-'}</Tag>
+                  {quote && <Tag color={quote.is_realtime ? 'green' : 'gold'}>
+                    {quote.is_realtime ? '盘中报价' : '参考价'} {quote.price_time ? formatTime(quote.price_time, 'Asia/Shanghai') : quote.price_date}
+                  </Tag>}
                 </div>
                 <div className="paper-quote-row">
                   <Typography.Text type="secondary">涨跌停</Typography.Text>
@@ -1288,12 +1289,12 @@ export default function PaperTrading() {
                           </Form.Item>
                         </Col>
                         <Col xs={24} sm={12} lg={6}>
-                          <Form.Item name="date_from" label="开始日期">
+                          <Form.Item name="date_from" label="开始日期（北京时间）">
                             <Input placeholder="YYYY-MM-DD" allowClear />
                           </Form.Item>
                         </Col>
                         <Col xs={24} sm={12} lg={6}>
-                          <Form.Item name="date_to" label="结束日期">
+                          <Form.Item name="date_to" label="结束日期（北京时间）">
                             <Input placeholder="YYYY-MM-DD" allowClear />
                           </Form.Item>
                         </Col>

@@ -698,7 +698,7 @@ def test_deepseek_formatter_uses_v4_flash_non_thinking_timeout(monkeypatch):
     assert captured["json"]["thinking"] == {"type": "disabled"}
 
 
-def test_collect_real_news_without_key_stores_pending_metadata(monkeypatch):
+def test_collect_real_news_without_key_stores_pending_metadata(admin_headers, monkeypatch):
     monkeypatch.setattr(api_router, "AkshareCollector", lambda: AkshareCollector(FakeAkshare(), sleep_fn=lambda _: None))
     monkeypatch.setattr(
         api_router,
@@ -709,7 +709,7 @@ def test_collect_real_news_without_key_stores_pending_metadata(monkeypatch):
             sleep_fn=lambda _: None,
         ),
     )
-    with TestClient(app) as client:
+    with TestClient(app, headers=admin_headers) as client:
         seed_market_fixture()
         response = client.post("/api/v1/collector/real/news?limit=5")
         assert response.status_code == 200
@@ -726,7 +726,7 @@ def test_collect_real_news_without_key_stores_pending_metadata(monkeypatch):
         assert item["simplification_status"] == "pending"
 
 
-def test_collect_real_news_with_deepseek_summary(monkeypatch):
+def test_collect_real_news_with_deepseek_summary(admin_headers, monkeypatch):
     monkeypatch.setattr(
         api_router,
         "NewsCollector",
@@ -739,7 +739,7 @@ def test_collect_real_news_with_deepseek_summary(monkeypatch):
         ),
     )
     monkeypatch.setattr(api_router, "AkshareCollector", lambda: AkshareCollector(FakeAkshare(), sleep_fn=lambda _: None))
-    with TestClient(app) as client:
+    with TestClient(app, headers=admin_headers) as client:
         seed_market_fixture()
         response = client.post("/api/v1/collector/real/news?limit=5")
         assert response.status_code == 200
@@ -793,11 +793,11 @@ def test_notification_markdown_is_structured_and_bounded():
     assert len(markdown) <= 600
 
 
-def test_news_llm_config_is_saved_without_returning_key():
+def test_news_llm_config_is_saved_without_returning_key(admin_headers):
     triggered: list[bool] = []
     original = api_router.trigger_news_simplification
     api_router.trigger_news_simplification = lambda: triggered.append(True) or True
-    with TestClient(app) as client:
+    with TestClient(app, headers=admin_headers) as client:
         try:
             response = client.put(
                 "/api/v1/news-llm-config",
@@ -825,8 +825,8 @@ def test_news_llm_config_is_saved_without_returning_key():
             api_router.trigger_news_simplification = original
 
 
-def test_news_llm_config_validate_reports_missing_key():
-    with TestClient(app) as client:
+def test_news_llm_config_validate_reports_missing_key(admin_headers):
+    with TestClient(app, headers=admin_headers) as client:
         clear_response = client.put(
             "/api/v1/news-llm-config",
             json={
@@ -849,7 +849,7 @@ def test_news_llm_config_validate_reports_missing_key():
         assert body["message"] == "API Key 未配置"
 
 
-def test_news_llm_config_validate_checks_configured_key(monkeypatch):
+def test_news_llm_config_validate_checks_configured_key(admin_headers, monkeypatch):
     captured = {}
 
     class FakeResponse:
@@ -865,7 +865,7 @@ def test_news_llm_config_validate_checks_configured_key(monkeypatch):
 
     monkeypatch.setattr("app.services.news_llm_config_service.requests.post", fake_post)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=admin_headers) as client:
         save_response = client.put(
             "/api/v1/news-llm-config",
             json={
@@ -892,7 +892,7 @@ def test_news_llm_config_validate_checks_configured_key(monkeypatch):
         assert captured["json"]["messages"][0]["content"] == "ping"
 
 
-def test_simplify_pending_news_updates_existing_metadata(monkeypatch):
+def test_simplify_pending_news_updates_existing_metadata(admin_headers, monkeypatch):
     monkeypatch.setattr(api_router, "AkshareCollector", lambda: AkshareCollector(FakeAkshare(), sleep_fn=lambda _: None))
     monkeypatch.setattr(
         api_router,
@@ -903,7 +903,7 @@ def test_simplify_pending_news_updates_existing_metadata(monkeypatch):
             sleep_fn=lambda _: None,
         ),
     )
-    with TestClient(app) as client:
+    with TestClient(app, headers=admin_headers) as client:
         seed_market_fixture()
         client.post("/api/v1/collector/real/news?limit=5")
         pending = client.get("/api/v1/news").json()["items"][0]
@@ -931,7 +931,7 @@ def test_simplify_pending_news_updates_existing_metadata(monkeypatch):
             assert db.query(Notification).filter(Notification.notification_type == "news_digest").count() == news_digest_count
 
 
-def test_simplify_pending_news_marks_invalid_llm_response_failed(monkeypatch):
+def test_simplify_pending_news_marks_invalid_llm_response_failed(admin_headers, monkeypatch):
     monkeypatch.setattr(api_router, "AkshareCollector", lambda: AkshareCollector(FakeAkshare(), sleep_fn=lambda _: None))
     monkeypatch.setattr(
         api_router,
@@ -942,7 +942,7 @@ def test_simplify_pending_news_marks_invalid_llm_response_failed(monkeypatch):
             sleep_fn=lambda _: None,
         ),
     )
-    with TestClient(app) as client:
+    with TestClient(app, headers=admin_headers) as client:
         seed_market_fixture()
         client.post("/api/v1/collector/real/news?limit=5")
 

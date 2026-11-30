@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import { useBackendEvents } from '../../hooks/useBackendEvents';
 import type { CollectionJob, NewsItem, Snapshot, Stock, WatchItem } from '../../types';
+import { marketBreadth } from './dashboardData';
 
 type DashboardData = {
   market: Snapshot[];
@@ -13,6 +14,7 @@ type DashboardData = {
   total: number | null;
   upTotal: number | null;
   downTotal: number | null;
+  breadthDate: string;
 };
 const empty: DashboardData = {
   market: [],
@@ -24,6 +26,7 @@ const empty: DashboardData = {
   total: null,
   upTotal: null,
   downTotal: null,
+  breadthDate: '',
 };
 let dashboardCache: DashboardData | null = null;
 
@@ -35,18 +38,7 @@ export function useDashboardData() {
   const load = useCallback(async (showSpinner = false) => {
     const id = ++requestId.current;
     if (showSpinner) setLoading(true);
-    const rank = (direction: string, sort: string) =>
-      api.market(
-        new URLSearchParams({
-          page_size: '1',
-          [direction === 'up' ? 'change_min' : 'change_max']: direction === 'up' ? '0.01' : '-0.01',
-          sort_by: 'change_pct',
-          sort_order: sort,
-        }),
-      );
     const results = await Promise.allSettled([
-      rank('up', 'desc'),
-      rank('down', 'asc'),
       api.market(new URLSearchParams({ page_size: '10', market: 'INDEX', sort_by: 'code', sort_order: 'asc' })),
       api.watchlist(),
       api.news(new URLSearchParams({ limit: '300' })),
@@ -55,15 +47,13 @@ export function useDashboardData() {
       api.stocks('', 'index'),
     ] as const);
     if (id !== requestId.current) return;
-    const [upStrong, downWeak, indices, watch, news, jobs, market, indexStocks] = results;
+    const [indices, watch, news, jobs, market, indexStocks] = results;
     setData((previous) => {
       const next = { ...previous };
       if (indexStocks.status === 'fulfilled') next.indexStocks = indexStocks.value.items;
-      if (upStrong.status === 'fulfilled') {
-        next.upTotal = upStrong.value.total;
-      }
-      if (downWeak.status === 'fulfilled') {
-        next.downTotal = downWeak.value.total;
+      if (indices.status === 'fulfilled' && watch.status === 'fulfilled') {
+        const watchRows = watch.value.items.flatMap((item) => item.latest_snapshot ? [item.latest_snapshot] : []);
+        Object.assign(next, marketBreadth(indices.value.items, watchRows));
       }
       if (watch.status === 'fulfilled') {
         next.watchlist = watch.value.items;
@@ -83,8 +73,6 @@ export function useDashboardData() {
       return next;
     });
     const labels = [
-      '上涨数量',
-      '下跌数量',
       '指数',
       '自选',
       '资讯',

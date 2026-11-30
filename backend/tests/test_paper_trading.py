@@ -26,6 +26,7 @@ from app.models import (
     PaperTrade,
     PaperWatchlist,
     Stock,
+    TradingCalendar,
 )
 from app.services import paper_trading_service as paper_service, watch_stock_sync_service
 
@@ -48,6 +49,9 @@ def paper_clock(monkeypatch: pytest.MonkeyPatch) -> None:
 def reset_database() -> None:
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
+    with SessionLocal() as db:
+        db.add_all([TradingCalendar(trade_date=day, is_open=True) for day in (date(2026, 7, 2), TRADING_TIME.date(), NEXT_TRADING_DAY.date())])
+        db.commit()
 
 
 def seed_tradeable_stock(price: float = 10.0) -> None:
@@ -58,7 +62,7 @@ def seed_tradeable_stock(price: float = 10.0) -> None:
         db.add(
             MarketSnapshot(
                 stock_id=stock.id,
-                snapshot_time=datetime(2026, 7, 3, 14, 30, tzinfo=timezone.utc),
+                snapshot_time=paper_service._now(),
                 price=price,
                 change_pct=1.2,
                 change_amount=0.12,
@@ -126,7 +130,7 @@ def add_market_price(price: float, key: str) -> None:
         db.add(
             MarketSnapshot(
                 stock_id=stock.id,
-                snapshot_time=datetime(2026, 7, 3, 14, 31, tzinfo=timezone.utc),
+                snapshot_time=paper_service._now(),
                 price=price,
                 change_pct=1.2,
                 change_amount=0.12,
@@ -354,7 +358,7 @@ def test_paper_accounts_list_exposes_registered_account_names_only():
         body = response.json()
         assert body["total"] == 2
         assert [account["owner_name"] for account in body["items"]] == ["alpha", "beta"]
-        assert all("password_hash" not in account for account in body["items"])
+        assert all(set(account) == {"id", "owner_name"} for account in body["items"])
 
 
 def test_paper_watchlist_is_scoped_to_current_account():
@@ -754,6 +758,8 @@ def test_market_order_rejects_outside_trading_hours_and_limit_waits_for_session(
         assert matched_after_hours.json()["filled"] == 0
 
         monkeypatch.setattr(paper_service, "_now", lambda: NEXT_TRADING_DAY)
+        assert client.post("/api/v1/paper/match/run", headers=auth(token)).json()["filled"] == 0
+        add_market_price(10.0, "paper-test-new-session-quote")
         matched_in_session = client.post("/api/v1/paper/match/run", headers=auth(token))
         assert matched_in_session.status_code == 200
         assert matched_in_session.json()["filled"] == 1
@@ -793,7 +799,7 @@ def test_beijing_exchange_market_order_uses_30_percent_limit_band():
         db.add(
             MarketSnapshot(
                 stock_id=stock.id,
-                snapshot_time=datetime(2026, 7, 3, 14, 30, tzinfo=timezone.utc),
+                snapshot_time=paper_service._now(),
                 price=30.0,
                 change_pct=18.58,
                 change_amount=4.7,

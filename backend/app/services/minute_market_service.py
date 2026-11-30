@@ -243,9 +243,9 @@ def _collect_indices(db, hub: MarketSourceHub, now: datetime, today: bool = Fals
         except Exception as exc:
             db.rollback()
             failures.append({"code": stock.code, "data": "1m", "error": str(exc)})
-    publish_event("kline.updated", {"codes": list(quotes)})
+    publish_event("kline.updated", {"codes": [index["code"] for index in MAIN_INDICES if index["code"] in quotes]})
     publish_event("intraday.updated", {"period_minutes": 1, "codes": list(latest)})
-    publish_event("market.updated", {"codes": list(quotes)})
+    publish_event("market.updated", {"scope": "all"})
     return {"saved": count + minute_count, "daily_saved": count, "minute_saved": minute_count,
             "failed_codes": failures, "source": sorted({q["source"] for q in quotes.values()} | ({"sina"} if minute_count else set())),
             "latest_bars": latest, "missing_minutes": missing_minutes}
@@ -269,6 +269,8 @@ def _collect_watchlist(db, hub: MarketSourceHub, now: datetime, today: bool = Fa
     saved = 0
     failures = []
     latest = {}
+    public_codes = set()
+    paper_codes: dict[int, set[str]] = {}
     pending_names = [stock for stock in targets if "名称待确认" in stock.name]
     if pending_names and task_collection_enabled("watchlist"):
         try:
@@ -322,11 +324,22 @@ def _collect_watchlist(db, hub: MarketSourceHub, now: datetime, today: bool = Fa
             if accepted:
                 saved += len(accepted)
                 latest[stock.code] = max(accepted).isoformat()
+                for interval in intervals:
+                    if interval.ended_at is not None or not any(eligible_minute(end, now, [interval]) for end in accepted):
+                        continue
+                    if interval.scope == "global":
+                        public_codes.add(stock.code)
+                    elif interval.scope.startswith("paper:"):
+                        account_id = int(interval.scope.split(":", 1)[1])
+                        paper_codes.setdefault(account_id, set()).add(stock.code)
         except Exception as exc:
             db.rollback()
             failures.append({"code": stock.code, "error": str(exc)})
-    publish_event("intraday.updated", {"period_minutes": 1, "codes": list(latest)})
-    publish_event("watchlist.updated", {"codes": list(latest)})
+    if public_codes:
+        publish_event("intraday.updated", {"period_minutes": 1, "codes": sorted(public_codes)})
+        publish_event("watchlist.updated", {"codes": sorted(public_codes)})
+    for account_id, codes in paper_codes.items():
+        publish_event("paper_watchlist.updated", {"action": "synced", "codes": sorted(codes)}, account_id=account_id)
     return {"saved": saved, "targets": len(targets), "failed_codes": failures, "latest_bars": latest}
 
 
@@ -410,7 +423,8 @@ def collection_status(db) -> dict:
                        "last_success_at": state.last_success_at if state else None, "error_message": state.error_message if state else None,
                        "summary": state.summary if state else None}
     initial = {name: sum(row.initial_status == name for row in active) for name in ("pending", "running", "failed", "success", "partial_failed")}
-    initial["errors"] = [{"scope": row.scope, "error": row.initial_error} for row in active if row.initial_error]
+    initial["errors"] = [{"scope": "global" if row.scope == "global" else "paper", "error": row.initial_error}
+                         for row in active if row.initial_error]
     tasks["watchlist"]["initialization"] = initial
     sources = {}
     for name, capabilities in CAPABILITIES.items():
@@ -419,7 +433,9 @@ def collection_status(db) -> dict:
                          "status": state.status if state else "idle", "last_success_at": state.last_success_at if state else None,
                          "error_message": state.error_message if state else None, "summary": state.summary if state else None,
                          "min_interval_seconds": 5, "cooldown_seconds": 2700}
-    return {"controls": controls, "tasks": tasks, "sources": sources, "running": _running, "next_run_at": _next_run_at,
+    news_running = controls["enabled"] and controls["news"] and tasks["news"]["status"] == "running"
+    return {"controls": controls, "tasks": tasks, "sources": sources, "running": _running or news_running,
+            "market_running": _running, "next_run_at": _next_run_at,
             "scheduler_running": _task is not None and not _task.done(),
             "session": "trading" if collection_window(now) and calendar and calendar.is_open else "waiting_session",
             "calendar_ready": calendar is not None, "interval_seconds": 60, "period_minutes": 1,

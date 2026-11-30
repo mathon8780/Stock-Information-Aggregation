@@ -59,10 +59,11 @@ def test_disabled_collection_http_requests_are_blocked_before_side_effects(path)
     assert client.get('/api/v1/health').status_code == 200
 
 
-def test_setting_endpoint_can_enable_disable_and_reject_invalid_values(monkeypatch):
+def test_setting_endpoint_can_enable_disable_and_reject_invalid_values(admin_headers, monkeypatch):
     calls = []
     monkeypatch.setattr(routes, 'start_news_auto_sync', lambda **kwargs: calls.append(kwargs))
-    client = TestClient(app)
+    client = TestClient(app, headers=admin_headers)
+    assert TestClient(app).put('/api/v1/settings/data-collection', json={'enabled': True}).status_code == 401
     set_data_collection_enabled(False)
     assert client.put('/api/v1/settings/data-collection', json={'enabled': True}).json() == {'enabled': True}
     assert settings.data_collection_enabled is True

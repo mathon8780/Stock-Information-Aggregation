@@ -2,13 +2,12 @@ import { AuditOutlined, BankOutlined, CheckCircleOutlined, LoginOutlined, Logout
 import { Alert, Button, Card, Col, Empty, Form, Input, Popconfirm, Row, Select, Space, Spin, Table, Tabs, Tag, Typography, message } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { api, formatNumber, formatTime } from '../api/client';
+import { api, formatNumber, formatTime, PAPER_ADMIN_TOKEN_KEY } from '../api/client';
 import PageHeader from '../components/PageHeader';
 import PriceText from '../components/PriceText';
 import { useBackendEvents } from '../hooks/useBackendEvents';
 import type { PaperAdminAccountSummary, PaperAdminCashFlow, PaperAdminOverview } from '../types';
 
-const PAPER_ADMIN_TOKEN_KEY = 'market-agent.paper-admin.token';
 const FLOW_PAGE_SIZE = 100;
 
 type AdminLoginValues = { username: string; password: string };
@@ -56,7 +55,7 @@ export default function PaperAdmin({ onSessionCleared }: PaperAdminProps = {}) {
     if (token) void load(token, true);
   }, [load, token]);
 
-  useBackendEvents(['paper_trade.filled', 'paper_order.updated', 'paper_account.reset', 'paper_admin.account.updated', 'paper_accounts.cleared'], () => load(token, false));
+  useBackendEvents(['paper_trade.filled', 'paper_order.updated', 'paper_account.reset', 'paper_admin.account.updated', 'paper_accounts.cleared'], () => load(token, false), 250, token);
 
   const login = async (values: AdminLoginValues) => {
     setSubmitting(true);

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
 
 
 class AddWatchRequest(BaseModel):
@@ -11,10 +11,12 @@ class AddWatchRequest(BaseModel):
 
 
 class UpdateWatchRequest(BaseModel):
-    alert_enabled: bool | None = None
-    alert_threshold_pct: float | None = None
-    strategy_push_enabled: bool | None = None
-    display_order: int | None = None
+    """Only explicitly supplied values are applied."""
+
+    alert_enabled: bool = True
+    alert_threshold_pct: FiniteFloat = 3.0
+    strategy_push_enabled: bool = True
+    display_order: int = 0
 
 
 class NewsLlmConfigRequest(BaseModel):

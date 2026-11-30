@@ -14,6 +14,7 @@ export interface CollectionRuntime {
     trade_date?: string; expected?: number; received?: number; page?: number; pages?: number; rejected_count?: number; no_trade?: number } | null;
 }
 export interface CollectionStatus {
+  market_running: boolean;
   controls: Record<'enabled' | CollectionTask | MarketSource, boolean>;
   tasks: Record<CollectionTask, CollectionRuntime>;
   sources: Record<MarketSource, CollectionRuntime & { capabilities: string[]; min_interval_seconds: number; cooldown_seconds: number }>;
@@ -64,8 +65,8 @@ export interface Snapshot {
   pb?: number | null;
 }
 
-export interface Kline { trade_date: string; open: number; high: number; low: number; close: number; volume?: number | null; }
-export interface IntradayKline { bar_time: string; period_minutes: number; open: number; high: number; low: number; close: number; volume?: number | null; amount?: number | null; source: string; }
+export interface Kline { trade_date: string; open: number | null; high: number | null; low: number | null; close: number | null; volume?: number | null; }
+export interface IntradayKline { bar_time: string; period_minutes: number; open: number | null; high: number | null; low: number | null; close: number | null; volume?: number | null; amount?: number | null; source: string; }
 export interface NewsItem {
   id: number;
   scope: string;
@@ -104,7 +105,7 @@ export interface PaperSummary { account: PaperAccount; cash_balance: number; cas
 export interface PaperPerformanceSummary { initial_cash: number; current_total_assets: number; total_return_pct: number; total_trades: number; closed_trade_count: number; winning_trades: number; losing_trades: number; win_rate_pct: number; realized_pnl: number; average_pnl: number; average_profit: number; average_loss: number; profit_loss_ratio: number; max_single_profit: number; max_single_loss: number; max_drawdown_pct: number; annualized_return_pct: number; }
 export interface PaperStockPerformance { stock_id: number; code: string; name: string; buy_quantity: number; sell_quantity: number; current_quantity: number; buy_amount: number; sell_amount: number; fee_total: number; realized_pnl: number; floating_pnl: number; total_pnl: number; trade_count: number; }
 export interface PaperEquityPoint { id: number; snapshot_time: string; cash_balance: number; cash_frozen: number; position_market_value: number; total_assets: number; net_value: number; daily_return_pct?: number | null; benchmark_code?: string | null; benchmark_value?: number | null; }
-export interface PaperQuote { stock_id: number; code: string; name: string; market: string; price: number; price_source: string; is_realtime: boolean; limit_up?: number | null; limit_down?: number | null; previous_close?: number | null; limit_rate_pct?: number | null; strategy_signal?: Signal | null; strategy_confidence?: number | null; }
+export interface PaperQuote { stock_id: number; code: string; name: string; market: string; price: number; price_source: string; is_realtime: boolean; price_time?: string | null; price_date?: string; limit_up?: number | null; limit_down?: number | null; previous_close?: number | null; limit_rate_pct?: number | null; strategy_signal?: Signal | null; strategy_confidence?: number | null; }
 export interface PaperPosition { stock_id: number; code: string; name: string; market: string; total_quantity: number; available_quantity: number; today_buy_quantity: number; frozen_quantity: number; avg_cost: number; market_price: number; price_source: string; market_value: number; floating_pnl: number; floating_pnl_pct: number; asset_ratio_pct: number; strategy_signal?: Signal | null; strategy_confidence?: number | null; }
 export interface PaperOrder { id: number; stock_id: number; code: string; name: string; market: string; side: 'buy' | 'sell'; order_type: 'market' | 'limit' | 'take_profit' | 'stop_loss'; status: string; quantity: number; filled_quantity: number; limit_price?: number | null; trigger_price?: number | null; avg_fill_price?: number | null; frozen_cash: number; frozen_quantity: number; fee_total: number; reject_reason?: string | null; created_at?: string | null; filled_at?: string | null; }
 export interface PaperTrade { id: number; order_id: number; stock_id: number; code: string; name: string; side: 'buy' | 'sell'; quantity: number; price: number; amount: number; commission: number; stamp_tax: number; transfer_fee: number; fee_total: number; realized_pnl?: number | null; trade_time?: string | null; price_source: string; }

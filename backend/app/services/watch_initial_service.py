@@ -128,9 +128,12 @@ def run_watch_initial_cycle(code: str | None = None, now: datetime | None = None
                             if missing:
                                 result["missing_minutes"][stock_code] = missing
                                 result["failed_codes"].append({"code": stock_code, "error": warning})
-                            publish_event("intraday.updated", {"code": stock_code, "period_minutes": 1})
-                            publish_event("watchlist.updated", {"code": stock_code, "action": "synced"})
-                            publish_event("paper_watchlist.updated", {"code": stock_code, "action": "synced"})
+                            if any(sub.scope == "global" for sub in active):
+                                publish_event("intraday.updated", {"code": stock_code, "period_minutes": 1})
+                                publish_event("watchlist.updated", {"code": stock_code, "action": "synced"})
+                            for scope in {sub.scope for sub in active if sub.scope.startswith("paper:")}:
+                                publish_event("paper_watchlist.updated", {"code": stock_code, "action": "synced"},
+                                              account_id=int(scope.split(":", 1)[1]))
                         except Exception as exc:
                             db.rollback()
                             for sub in db.scalars(select(MarketSubscription).where(MarketSubscription.id.in_(ids))):

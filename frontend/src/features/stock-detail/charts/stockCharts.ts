@@ -47,10 +47,11 @@ const strengthLabel: Record<number, Signal> = {
   [-2]: '回避',
 };
 
-function createCandlestickOption(labels: string[], candle: number[][], closes: number[], themeMode: ThemeMode, tradeMarkers: PaperTradeMarker[] = []) {
+function createCandlestickOption(labels: string[], candle: (number | null)[][], closes: (number | null)[], themeMode: ThemeMode, tradeMarkers: PaperTradeMarker[] = []) {
   const ma = (windowSize: number) => closes.map((_, index) => {
     const sample = closes.slice(Math.max(0, index - windowSize + 1), index + 1);
-    return Number((sample.reduce((sum, value) => sum + value, 0) / sample.length).toFixed(2));
+    const valid = sample.filter((value): value is number => value != null);
+    return valid.length === sample.length ? Number((valid.reduce((sum, value) => sum + value, 0) / sample.length).toFixed(2)) : null;
   });
 
   const palette = chartPalette(themeMode);

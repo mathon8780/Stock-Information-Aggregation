@@ -14,8 +14,10 @@ from fastapi import HTTPException
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.models import (
     KlineDaily,
+    KlineIntraday,
     MarketSnapshot,
     Notification,
     PaperAccount,
@@ -28,6 +30,7 @@ from app.models import (
     PaperWatchlist,
     Stock,
     TradingAdvice,
+    TradingCalendar,
     WatchSnapshot,
 )
 from app.services.ingest_service import normalize_code
@@ -40,12 +43,15 @@ STAMP_TAX_RATE = Decimal("0.001")
 TRANSFER_FEE_RATE = Decimal("0.00001")
 CN_TZ = ZoneInfo("Asia/Shanghai")
 TRADING_SESSIONS = ((time(9, 30), time(11, 30)), (time(13, 0), time(15, 0)))
-PAPER_ADMIN_USERNAME = "admin"
-PAPER_ADMIN_PASSWORD_HASH = "$2b$12$XBROfPU//A.Myh6BRrAxJOBkf/dcOPsR0RKXn.Z9a29vkrmPFperu"
+PAPER_ADMIN_USERNAME = settings.paper_admin_username
+PAPER_ADMIN_PASSWORD_HASH = settings.paper_admin_password_hash or (
+    "$2b$12$XBROfPU//A.Myh6BRrAxJOBkf/dcOPsR0RKXn.Z9a29vkrmPFperu" if settings.app_env == "local" else ""
+)
 PAPER_ADMIN_SESSION_SECONDS = 24 * 60 * 60
 BCRYPT_ROUNDS = 12
 PAPER_ACCOUNT_CAPTCHA_SECONDS = 5 * 60
 PAPER_ACCOUNT_CAPTCHA_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+QUOTE_MAX_AGE = timedelta(minutes=3)
 _admin_session_expires: dict[str, datetime] = {}
 _account_captchas: dict[str, dict[str, object]] = {}
 
@@ -54,6 +60,8 @@ _account_captchas: dict[str, dict[str, object]] = {}
 class PaperPrice:
     price: Decimal
     source: str
+    timestamp: datetime
+    intraday: bool
 
 
 @dataclass(frozen=True)
@@ -159,8 +167,8 @@ def _cleanup_account_captchas() -> None:
 
 
 def list_accounts(db: Session) -> dict[str, object]:
-    accounts = db.execute(select(PaperAccount).order_by(PaperAccount.owner_name)).scalars().all()
-    return {"items": [account_dict(account) for account in accounts], "total": len(accounts)}
+    accounts = db.execute(select(PaperAccount.id, PaperAccount.owner_name).order_by(PaperAccount.owner_name)).all()
+    return {"items": [{"id": account.id, "owner_name": account.owner_name} for account in accounts], "total": len(accounts)}
 
 
 def login_account(db: Session, owner_name: str, password: str) -> dict[str, object]:
@@ -473,7 +481,7 @@ def _performance_stock_item(rows: dict[int, dict[str, object]], stock: Stock) ->
 
 
 def _calendar_day(rows: dict[str, dict[str, object]], value: datetime) -> dict[str, object]:
-    trade_date = value.date().isoformat()
+    trade_date = _local_date(value).isoformat()
     if trade_date not in rows:
         rows[trade_date] = {
             "trade_date": trade_date,
@@ -737,7 +745,8 @@ def paper_quote(db: Session, code: str) -> dict[str, object]:
     stock = db.execute(select(Stock).where(Stock.code == normalize_code(code), Stock.security_type == "stock")).scalar_one_or_none()
     if stock is None:
         raise HTTPException(status_code=404, detail="交易标的不存在")
-    latest = _latest_price(db, stock.id)
+    now = _now()
+    latest = _latest_price(db, stock.id, now)
     band = _limit_band(db, stock)
     advice = _latest_advice(db, stock.id)
     return {
@@ -747,7 +756,9 @@ def paper_quote(db: Session, code: str) -> dict[str, object]:
         "market": stock.market,
         "price": _decimal(latest.price),
         "price_source": latest.source,
-        "is_realtime": latest.source in {"watch_snapshot", "market_snapshot", "intraday"},
+        "is_realtime": _is_trading_session(db, now) and _fresh_quote(latest, now),
+        "price_time": latest.timestamp.isoformat() if latest.source != "daily_close" else None,
+        "price_date": _local_date(latest.timestamp).isoformat(),
         "limit_up": _optional_decimal(band.limit_up if band else None),
         "limit_down": _optional_decimal(band.limit_down if band else None),
         "previous_close": _optional_decimal(band.previous_close if band else None),
@@ -781,7 +792,7 @@ def place_order(
     stock = db.execute(select(Stock).where(Stock.code == normalize_code(code), Stock.security_type == "stock")).scalar_one_or_none()
     if stock is None:
         raise HTTPException(status_code=404, detail="交易标的不存在")
-    latest = _latest_price(db, stock.id)
+    latest = _latest_price(db, stock.id, now)
     if order_type == "limit":
         limit = Decimal(str(limit_price))
         _assert_within_limit_band(db, stock, _money4(limit))
@@ -798,7 +809,9 @@ def place_order(
         db.commit()
         db.refresh(order)
         return order_dict(order, stock)
-    _assert_in_trading_session(now)
+    _assert_in_trading_session(db, now)
+    if not _fresh_quote(latest, now):
+        raise HTTPException(status_code=409, detail="缺少近期盘中行情，市价单无法成交")
     _assert_market_price_within_limit_band(db, stock, latest.price, now)
     amount = _money(latest.price * quantity)
     fees = calculate_fees(amount, side)
@@ -884,12 +897,12 @@ def run_matching(db: Session, account: PaperAccount) -> dict[str, int]:
     checked = 0
     triggered = 0
     filled = 0
-    if not _is_trading_session(now):
+    if not _is_trading_session(db, now):
         return {"checked": len(rows), "triggered": 0, "filled": 0}
     for order, stock in rows:
         checked += 1
-        latest = _latest_price(db, stock.id)
-        if not _price_within_limit_band(db, stock, latest.price):
+        latest = _latest_price(db, stock.id, now)
+        if not _fresh_quote(latest, now) or not _price_within_limit_band(db, stock, latest.price):
             continue
         if order.order_type == "limit" and _limit_crosses(order, latest):
             _fill_existing_order(db, account, order, stock, latest)
@@ -931,7 +944,7 @@ def _place_limit_order(
 ) -> PaperOrder:
     limit_price = _money4(limit_price)
     crosses = latest.price <= limit_price if side == "buy" else latest.price >= limit_price
-    if crosses and _is_trading_session(now):
+    if crosses and _is_trading_session(db, now) and _fresh_quote(latest, now):
         _assert_market_price_within_limit_band(db, stock, latest.price, now)
         amount = _money(latest.price * quantity)
         fees = calculate_fees(amount, side)
@@ -1522,6 +1535,9 @@ def _annualized_return_pct(db: Session, account: PaperAccount, current_total_ass
 
 def _rollover_t1_positions(db: Session, account: PaperAccount, now: datetime) -> None:
     current_date = _local_date(now)
+    calendar = db.get(TradingCalendar, current_date)
+    if calendar is None or not calendar.is_open:
+        return
     positions = db.execute(select(PaperPosition).where(PaperPosition.account_id == account.id, PaperPosition.today_buy_quantity > 0)).scalars().all()
     for position in positions:
         latest_buy = db.execute(
@@ -1535,17 +1551,27 @@ def _rollover_t1_positions(db: Session, account: PaperAccount, now: datetime) ->
             position.today_buy_quantity = 0
 
 
-def _is_trading_session(value: datetime) -> bool:
+def _is_trading_session(db: Session, value: datetime) -> bool:
     local = value.astimezone(CN_TZ)
-    if local.weekday() >= 5:
+    if not any(start <= local.time() <= end for start, end in TRADING_SESSIONS):
         return False
-    local_time = local.time()
-    return any(start <= local_time <= end for start, end in TRADING_SESSIONS)
+    calendar = db.get(TradingCalendar, local.date())
+    return calendar is not None and calendar.is_open
 
 
-def _assert_in_trading_session(value: datetime) -> None:
-    if not _is_trading_session(value):
-        raise HTTPException(status_code=400, detail="市价单仅在交易时间 9:30-11:30、13:00-15:00 可用")
+def _assert_in_trading_session(db: Session, value: datetime) -> None:
+    if not _is_trading_session(db, value):
+        raise HTTPException(status_code=400, detail="市价单仅在交易日的交易时间 9:30-11:30、13:00-15:00 可用")
+
+
+def _fresh_quote(quote: PaperPrice, now: datetime) -> bool:
+    if not quote.intraday or not timedelta(0) <= now - quote.timestamp <= QUOTE_MAX_AGE:
+        return False
+    stamp = quote.timestamp.astimezone(CN_TZ)
+    local = now.astimezone(CN_TZ)
+    return stamp.date() == local.date() and any(
+        start <= stamp.time() <= local.time() <= end for start, end in TRADING_SESSIONS
+    )
 
 
 def _local_date(value: datetime) -> date:
@@ -1606,17 +1632,15 @@ def _assert_market_price_within_limit_band(db: Session, stock: Stock, price: Dec
         return
     if band.limit_down <= price <= band.limit_up:
         return
-    if band.trade_date != _previous_trading_day(_local_date(now)):
+    if band.trade_date != _previous_trading_day(db, _local_date(now)):
         return
     raise HTTPException(status_code=400, detail=f"委托价格超出涨跌停范围：{_decimal(band.limit_down)} - {_decimal(band.limit_up)}")
-    raise HTTPException(status_code=400, detail=f"濮旀墭浠锋牸瓒呭嚭娑ㄨ穼鍋滆寖鍥达細{_decimal(band.limit_down)} - {_decimal(band.limit_up)}")
 
 
-def _previous_trading_day(value: date) -> date:
-    previous = value - timedelta(days=1)
-    while previous.weekday() >= 5:
-        previous -= timedelta(days=1)
-    return previous
+def _previous_trading_day(db: Session, value: date) -> date | None:
+    return db.scalar(select(TradingCalendar.trade_date).where(
+        TradingCalendar.trade_date < value, TradingCalendar.is_open,
+    ).order_by(TradingCalendar.trade_date.desc()).limit(1))
 
 
 def _latest_advice(db: Session, stock_id: int) -> TradingAdvice | None:
@@ -1628,17 +1652,44 @@ def _latest_advice(db: Session, stock_id: int) -> TradingAdvice | None:
     ).scalar_one_or_none()
 
 
-def _latest_price(db: Session, stock_id: int) -> PaperPrice:
-    watch = db.execute(select(WatchSnapshot).where(WatchSnapshot.stock_id == stock_id, WatchSnapshot.price.is_not(None)).order_by(desc(WatchSnapshot.snapshot_time)).limit(1)).scalar_one_or_none()
-    if watch is not None and watch.price is not None:
-        return PaperPrice(_money4(watch.price), "watch_snapshot")
-    market = db.execute(select(MarketSnapshot).where(MarketSnapshot.stock_id == stock_id, MarketSnapshot.price.is_not(None)).order_by(desc(MarketSnapshot.snapshot_time)).limit(1)).scalar_one_or_none()
-    if market is not None and market.price is not None:
-        return PaperPrice(_money4(market.price), "market_snapshot")
-    daily = db.execute(select(KlineDaily).where(KlineDaily.stock_id == stock_id, KlineDaily.close.is_not(None)).order_by(desc(KlineDaily.trade_date)).limit(1)).scalar_one_or_none()
-    if daily is not None and daily.close is not None:
-        return PaperPrice(_money4(daily.close), "daily_close")
+def _latest_price(db: Session, stock_id: int, now: datetime | None = None) -> PaperPrice:
+    now = now or _now()
+    candidates: list[PaperPrice] = []
+    stamp = func.coalesce(MarketSnapshot.source_time, MarketSnapshot.snapshot_time)
+    market = db.scalar(select(MarketSnapshot).where(
+        MarketSnapshot.stock_id == stock_id, MarketSnapshot.price > 0, stamp <= now,
+    ).order_by(stamp.desc(), MarketSnapshot.id.desc()).limit(1))
+    if market is not None:
+        timestamp = _utc(market.source_time or market.snapshot_time)
+        from_quote = not market.idempotency_key.startswith("closing:") and (
+            market.trade_date is None or market.trade_date == _local_date(timestamp)
+        )
+        candidates.append(PaperPrice(_money4(market.price), "market_snapshot", timestamp, from_quote))
+    watch = db.scalar(select(WatchSnapshot).where(
+        WatchSnapshot.stock_id == stock_id, WatchSnapshot.price > 0, WatchSnapshot.snapshot_time <= now,
+    ).order_by(WatchSnapshot.snapshot_time.desc(), WatchSnapshot.id.desc()).limit(1))
+    if watch is not None:
+        candidates.append(PaperPrice(_money4(watch.price), "watch_snapshot", _utc(watch.snapshot_time), True))
+    minute = db.scalar(select(KlineIntraday).where(
+        KlineIntraday.stock_id == stock_id, KlineIntraday.period_minutes == 1, KlineIntraday.is_final,
+        KlineIntraday.close > 0, KlineIntraday.bar_time <= now.astimezone(CN_TZ).replace(tzinfo=None),
+    ).order_by(KlineIntraday.bar_time.desc()).limit(1))
+    if minute is not None:
+        candidates.append(PaperPrice(_money4(minute.close), "intraday", minute.bar_time.replace(tzinfo=CN_TZ), True))
+    daily = db.scalar(select(KlineDaily).where(KlineDaily.stock_id == stock_id, KlineDaily.close > 0,
+        KlineDaily.is_final, KlineDaily.trade_date <= _local_date(now),
+    ).order_by(KlineDaily.trade_date.desc()).limit(1))
+    if daily is not None:
+        close_time = datetime.combine(daily.trade_date, time(15), CN_TZ)
+        if close_time <= now:
+            candidates.append(PaperPrice(_money4(daily.close), "daily_close", close_time, False))
+    if candidates:
+        return max(candidates, key=lambda item: (item.timestamp, item.intraday))
     raise HTTPException(status_code=400, detail="没有可用于模拟交易的最新价格")
+
+
+def _utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
 def _hash_password(password: str) -> str:

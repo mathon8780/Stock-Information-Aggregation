@@ -1,4 +1,5 @@
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -14,6 +15,16 @@ os.environ["DATABASE_URL"] = "sqlite:///./data/test_market_agent.db"
 os.environ["STARTUP_SYNC_ENABLED"] = "false"
 os.environ["NEWS_AUTO_SYNC_ENABLED"] = "false"
 os.environ["PUSH_MESSAGE_ENABLED"] = "false"
+
+
+@pytest.fixture
+def admin_headers(monkeypatch):
+    from app.services import paper_trading_service
+
+    token = uuid4().hex
+    monkeypatch.setitem(paper_trading_service._admin_session_expires, paper_trading_service._hash_token(token),
+                        datetime.now(timezone.utc) + timedelta(minutes=10))
+    return {"Authorization": f"Bearer {token}"}
 
 
 @pytest.fixture(autouse=True)

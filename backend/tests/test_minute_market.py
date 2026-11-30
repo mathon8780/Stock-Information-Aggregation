@@ -210,8 +210,8 @@ def test_calendar_failure_is_visible_and_does_not_fetch_quotes():
         assert "calendar unavailable" in db.get(CollectionState, "indices").error_message
 
 
-def test_collection_controls_preserve_individual_switches_and_reject_strings():
-    client = TestClient(app)
+def test_collection_controls_preserve_individual_switches_and_reject_strings(admin_headers):
+    client = TestClient(app, headers=admin_headers)
     assert client.put("/api/v1/settings/collection", json={"indices": False, "sina": False}).status_code == 200
     set_data_collection_enabled(False)
     set_data_collection_enabled(True)
@@ -249,14 +249,14 @@ def test_parsers_normalize_units_and_reject_invalid_ohlc():
         sources.validate_bar({"open": 10, "high": 9, "low": 8, "close": 11})
 
 
-def test_collect_once_never_overlaps_and_disabled_manual_request_is_blocked():
+def test_collect_once_never_overlaps_and_disabled_manual_request_is_blocked(admin_headers):
     market._cycle_lock.acquire()
     try:
         assert market.run_market_cycle(now=NOW, hub=object())["status"] == "already_running"
     finally:
         market._cycle_lock.release()
     set_data_collection_enabled(False)
-    assert TestClient(app).post("/api/v1/settings/collection/run").status_code == 503
+    assert TestClient(app, headers=admin_headers).post("/api/v1/settings/collection/run").status_code == 503
 
 
 def test_adding_unknown_code_does_not_fetch_history_even_when_collection_disabled():

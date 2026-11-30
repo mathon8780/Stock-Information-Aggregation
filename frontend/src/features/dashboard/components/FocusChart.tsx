@@ -10,6 +10,9 @@ import type { Advice, Snapshot } from '../../../types';
 import { briefTime } from '../../news/newsBriefData';
 import { candleRows, rowsInRange, type CandleRow, type ChartPeriod } from '../dashboardData';
 
+type ZoomRange = { start: number; end: number };
+const fullZoom: ZoomRange = { start: 0, end: 100 };
+
 export default function FocusChart({
   snapshot,
   advice,
@@ -33,14 +36,15 @@ export default function FocusChart({
   const [to, setTo] = useState('');
   const [rangeError, setRangeError] = useState('');
   const [readout, setReadout] = useState<CandleRow>();
+  const [zoom, setZoom] = useState(fullZoom);
+  const chart = useRef<ReactECharts>(null);
   const generation = useRef(0);
-  const initialized = useRef(false);
 
   const load = useCallback(async () => {
     const id = ++generation.current;
     const results = await Promise.allSettled([
       api.kline(snapshot.code, 500),
-      api.intraday(snapshot.code, 1, 30),
+      api.intraday(snapshot.code, 1, 1),
     ] as const);
     if (id !== generation.current) return;
     const [daily, oneMinute] = results;
@@ -52,10 +56,6 @@ export default function FocusChart({
       daily: daily.status === 'fulfilled' ? next.daily : previous.daily,
       oneMinute: oneMinute.status === 'fulfilled' ? next.oneMinute : previous.oneMinute,
     }));
-    if (!initialized.current) {
-      setPeriod('oneMinute');
-      initialized.current = true;
-    }
     setError(
       results.some((result) => result.status === 'rejected')
         ? '部分历史读取失败，可刷新重试；已读取的数据仍可查看。'
@@ -76,12 +76,21 @@ export default function FocusChart({
   }, [load]);
   const all = history[period];
   const rows = useMemo(() => (range ? rowsInRange(all, range.from, range.to) : all), [all, range]);
-  useEffect(() => {
-    setReadout(rows.at(-1));
-  }, [rows]);
+  const lastIndex = Math.max(0, rows.length - 1);
+  const visibleStart = Math.round((lastIndex * zoom.start) / 100);
+  const visibleEnd = Math.round((lastIndex * zoom.end) / 100);
+  const readoutIndex = readout ? rows.indexOf(readout) : -1;
+  const activeIndex = readoutIndex >= visibleStart && readoutIndex <= visibleEnd ? readoutIndex : visibleEnd;
+  const activeBar = rows[activeIndex];
   const first = all[0]?.timeKey || '',
     last = all.at(-1)?.timeKey || '';
+  const resetZoom = () => {
+    chart.current?.getEchartsInstance()?.dispatchAction({ type: 'dataZoom', dataZoomId: 'time-slider', ...fullZoom });
+    setZoom(fullZoom);
+    setReadout(undefined);
+  };
   const changePeriod = (value: ChartPeriod) => {
+    resetZoom();
     setPeriod(value);
     setRange(null);
     setOpen(false);
@@ -94,6 +103,7 @@ export default function FocusChart({
     setOpen(!open);
   };
   const preset = (size: number) => {
+    resetZoom();
     setRange(size ? { from: all[Math.max(0, all.length - size)].timeKey, to: last, preset: `最近 ${size} 根` } : null);
     setOpen(false);
     setRangeError('');
@@ -104,6 +114,7 @@ export default function FocusChart({
       setRangeError('开始时间不能晚于结束时间。');
       return;
     }
+    resetZoom();
     setRange({ from, to, preset: '自定义时段' });
     setOpen(false);
     setRangeError('');
@@ -129,8 +140,8 @@ export default function FocusChart({
       },
       axisPointer: { link: [{ xAxisIndex: 'all' }] },
       grid: [
-        { left: 52, right: 16, top: 20, height: '61%' },
-        { left: 52, right: 16, top: '76%', height: '12%' },
+        { left: 52, right: 16, top: 20, bottom: 100 },
+        { left: 52, right: 16, bottom: 52, height: 33 },
       ],
       xAxis: [0, 1].map((index) => ({
         type: 'category',
@@ -143,7 +154,7 @@ export default function FocusChart({
           color: palette.text,
           fontSize: 9,
           hideOverlap: true,
-          formatter: (value: string) => (period === 'daily' ? value.slice(5) : value.slice(5, 16)),
+          formatter: (value: string) => (period === 'daily' ? value.slice(5) : value.slice(11, 16)),
         },
         axisTick: { show: false },
       })),
@@ -154,10 +165,33 @@ export default function FocusChart({
         axisLabel: { show: index === 0, color: palette.text, fontSize: 9 },
         splitLine: { show: index === 0, lineStyle: { color: palette.grid, type: 'dashed' } },
       })),
-      dataZoom: [{ type: 'inside', xAxisIndex: [0, 1] }],
+      dataZoom: [
+        { id: 'time-inside', type: 'inside', xAxisIndex: [0, 1], disabled: rows.length < 2 },
+        {
+          id: 'time-slider',
+          type: 'slider',
+          xAxisIndex: [0, 1],
+          show: rows.length > 1,
+          left: 52,
+          right: 16,
+          bottom: 10,
+          height: 23,
+          brushSelect: false,
+          backgroundColor: mode === 'dark' ? '#202732' : '#f5f7fa',
+          borderColor: palette.grid,
+          fillerColor: mode === 'dark' ? 'rgba(234, 194, 118, 0.16)' : 'rgba(135, 96, 23, 0.12)',
+          dataBackground: { lineStyle: { color: palette.text, opacity: 0.7 }, areaStyle: { color: palette.grid, opacity: 0.4 } },
+          selectedDataBackground: { lineStyle: { color: palette.accent, opacity: 0.8 }, areaStyle: { color: palette.accent, opacity: 0.15 } },
+          handleStyle: { color: palette.accent, borderColor: palette.accent },
+          emphasis: { handleStyle: { color: palette.accent, borderColor: palette.text } },
+          textStyle: { color: palette.text, fontSize: 10 },
+          labelFormatter: (_value: number, label: string) => (period === 'daily' ? label : label.slice(11, 16)),
+        },
+      ],
       series: [
         chartType === 'candle'
           ? {
+              id: 'price',
               name: 'K线',
               type: 'candlestick',
               data: rows.map((row) => [row.open, row.close, row.low, row.high]),
@@ -169,6 +203,7 @@ export default function FocusChart({
               },
             }
           : {
+              id: 'price',
               name: '收盘',
               type: 'line',
               data: rows.map((row) => row.close),
@@ -177,6 +212,7 @@ export default function FocusChart({
               itemStyle: { color: palette.accent },
             },
         {
+          id: 'volume',
           name: '成交量',
           type: 'bar',
           xAxisIndex: 1,
@@ -346,23 +382,28 @@ export default function FocusChart({
             onKeyDown={(event) => {
               if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
               event.preventDefault();
-              const index = readout ? rows.indexOf(readout) : rows.length - 1;
               setReadout(
                 rows[
                   event.key === 'Home'
-                    ? 0
+                    ? visibleStart
                     : event.key === 'End'
-                      ? rows.length - 1
-                      : Math.max(0, Math.min(rows.length - 1, index + (event.key === 'ArrowRight' ? 1 : -1)))
+                      ? visibleEnd
+                      : Math.max(visibleStart, Math.min(visibleEnd, activeIndex + (event.key === 'ArrowRight' ? 1 : -1)))
                 ],
               );
             }}
           >
             <ReactECharts
+              ref={chart}
               option={option}
-              notMerge
+              opts={{ renderer: 'svg' }}
+              replaceMerge="series"
               className="overview-chart"
               onEvents={{
+                datazoom: (event: ZoomRange & { batch?: ZoomRange[] }) => {
+                  const { start, end } = event.batch?.[0] ?? event;
+                  setZoom({ start, end });
+                },
                 updateAxisPointer: (event: { axesInfo?: { value: number }[] }) => {
                   const index = Number(event.axesInfo?.[0]?.value);
                   if (Number.isInteger(index) && rows[index]) setReadout(rows[index]);
@@ -374,10 +415,11 @@ export default function FocusChart({
           <div className="chart-empty">
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description={loading ? '读取已采集行情' : range ? '所选时段没有已捕获的行情' : isIndex ? '等待当日指数 K 线，采集控制位于系统设置' : '等待最近交易日 1 分钟 K，采集状态位于系统设置'}
+              description={loading ? '读取已采集行情' : range ? '所选时段没有已捕获的行情'
+                : period === 'daily' ? '暂无已入库的日 K' : '暂无已入库的 1 分钟 K'}
             />
             {range ? (
-              <Button size="small" onClick={() => setRange(null)}>
+              <Button size="small" onClick={() => preset(0)}>
                 显示全部数据
               </Button>
             ) : period !== 'daily' ? (
@@ -390,12 +432,12 @@ export default function FocusChart({
       </Spin>
       <div className="focus-chart-status">
         <span className="chart-readout">
-          {readout
-            ? `${readout.timeKey.replace('T', ' ')}　开 ${formatNumber(readout.open)}　高 ${formatNumber(readout.high)}　低 ${formatNumber(readout.low)}　收 ${formatNumber(readout.close)}`
+          {activeBar
+            ? `${activeBar.timeKey.replace('T', ' ')}　开 ${formatNumber(activeBar.open)}　高 ${formatNumber(activeBar.high)}　低 ${formatNumber(activeBar.low)}　收 ${formatNumber(activeBar.close)}`
             : '暂无可读取的数据'}
         </span>
         <span>
-          {rows.length} / {all.length} 根{' '}
+          {rows.length ? visibleEnd - visibleStart + 1 : 0} / {all.length} 根{' '}
           <Button type="link" size="small" onClick={() => setInfo(true)}>
             数据说明
           </Button>
@@ -425,7 +467,7 @@ export default function FocusChart({
           可用历史：{first.replace('T', ' ')} 至 {last.replace('T', ' ')}，共 {all.length} 根。
         </p>
         <p>
-          指数默认显示当日完整 1 分钟 K，也可切换到日 K；股票只记录收藏后的完整 1 分钟 K。时间标签为区间结束时间（北京时间）。只展示已入库数据，不导入往日历史，缺失数据不会补造。
+          1 分钟 K 显示最近一个有分钟数据的交易日，时间为北京时间的分钟结束时刻。日 K 每个交易日一根，显示开盘、最高、最低和收盘价。图表使用已入库的行情。
         </p>
       </Modal>
     </section>

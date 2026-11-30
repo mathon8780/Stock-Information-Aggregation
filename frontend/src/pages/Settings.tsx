@@ -1,7 +1,7 @@
 import { ReloadOutlined } from '@ant-design/icons';
-import { Alert, Button, Card, Table, message } from 'antd';
+import { Alert, Button, Card, Form, Input, Modal, Table, message } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
-import { api } from '../api/client';
+import { ApiError, api, PAPER_ADMIN_TOKEN_KEY } from '../api/client';
 import PageHeader from '../components/PageHeader';
 import NewsLlmConfigCard from '../features/settings/NewsLlmConfigCard';
 import SettingsCards from '../features/settings/SettingsCards';
@@ -18,6 +18,29 @@ export default function Settings() {
   const [jobs, setJobs] = useState<CollectionJob[]>([]);
   const [loading, setLoading] = useState(false);
   const [validatingKey, setValidatingKey] = useState(false);
+  const [token, setToken] = useState(() => localStorage.getItem(PAPER_ADMIN_TOKEN_KEY) ?? '');
+  const [loginOpen, setLoginOpen] = useState(false);
+  const [loggingIn, setLoggingIn] = useState(false);
+
+  const adminError = useCallback((error: unknown) => {
+    if (error instanceof ApiError && error.status === 401) {
+      localStorage.removeItem(PAPER_ADMIN_TOKEN_KEY);
+      setToken('');
+      setLoginOpen(true);
+    }
+  }, []);
+
+  const login = async (values: { username: string; password: string }) => {
+    setLoggingIn(true);
+    try {
+      const session = await api.loginPaperAdmin(values);
+      localStorage.setItem(PAPER_ADMIN_TOKEN_KEY, session.token);
+      setToken(session.token);
+      setLoginOpen(false);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '管理员登录失败');
+    } finally { setLoggingIn(false); }
+  };
 
   const load = useCallback(async (showSpinner = true) => {
     if (showSpinner) setLoading(true);
@@ -52,10 +75,11 @@ export default function Settings() {
   const runTask = async (task: 'news' | 'simplifyNews') => {
     setLoading(true);
     try {
-      if (task === 'news') await api.collectNews();
-      else await api.simplifyPendingNews(50);
+      if (task === 'news') await api.collectNews(token);
+      else await api.simplifyPendingNews(50, token);
       await load(false);
     } catch (error) {
+      adminError(error);
       message.error(error instanceof Error ? error.message : 'Request failed');
     } finally { setLoading(false); }
   };
@@ -63,14 +87,15 @@ export default function Settings() {
   const saveNewsLlmConfig = async (payload: NewsLlmConfigPayload) => {
     setLoading(true);
     try {
-      const next = await api.updateNewsLlmConfig(payload);
+      const next = await api.updateNewsLlmConfig(payload, token);
       setNewsLlmConfig(next);
       message.success('LLM 配置已保存');
       if (next.api_key_configured) {
         try {
-          const status = await api.validateNewsLlmConfig();
+          const status = await api.validateNewsLlmConfig(token);
           setNewsLlmKeyStatus(status);
         } catch (error) {
+          adminError(error);
           message.warning(error instanceof Error ? error.message : 'Key 检测失败');
         }
       } else {
@@ -86,6 +111,7 @@ export default function Settings() {
       }
       await load(true);
     } catch (error) {
+      adminError(error);
       message.error(error instanceof Error ? error.message : '保存失败');
     } finally {
       setLoading(false);
@@ -95,16 +121,17 @@ export default function Settings() {
   const validateNewsLlmKey = useCallback(async () => {
     setValidatingKey(true);
     try {
-      const status = await api.validateNewsLlmConfig();
+      const status = await api.validateNewsLlmConfig(token);
       setNewsLlmKeyStatus(status);
       if (status.ok) message.success(status.message);
       else message.warning(status.message);
     } catch (error) {
+      adminError(error);
       message.error(error instanceof Error ? error.message : '检测失败');
     } finally {
       setValidatingKey(false);
     }
-  }, []);
+  }, [adminError, token]);
 
   return (
     <>
@@ -113,18 +140,28 @@ export default function Settings() {
         description="采集开关、运行状态、独立渠道风控与新闻配置"
         extra={<Button icon={<ReloadOutlined />} onClick={() => load(true)}>刷新</Button>}
       />
-      <CollectionControlCard onChanged={() => void load(false)} />
-      <Alert className="section-gap" type="info" showIcon message="采集控制统一在此设置；其他页面只读取已入库行情。五大指数默认采集 1 分钟 K，同时更新当天日 K；收藏股仅采集收藏后的完整分钟数据，不自动补往日历史。" />
+      {!token && <Alert className="section-gap" type="info" showIcon message="使用管理员账号登录后可修改采集和新闻配置。"
+        action={<Button onClick={() => setLoginOpen(true)}>管理员登录</Button>} />}
+      {loginOpen && <Modal title="管理员登录" open onCancel={() => setLoginOpen(false)} footer={null}>
+        <Form layout="vertical" onFinish={login}>
+          <Form.Item name="username" label="账号" rules={[{ required: true }]}><Input autoComplete="username" /></Form.Item>
+          <Form.Item name="password" label="密码" rules={[{ required: true }]}><Input.Password autoComplete="current-password" /></Form.Item>
+          <Button type="primary" htmlType="submit" loading={loggingIn}>登录</Button>
+        </Form>
+      </Modal>}
+      <CollectionControlCard token={token} onAdminError={adminError} onChanged={() => void load(false)} />
+      <Alert className="section-gap" type="info" showIcon message="指数采集当天的分钟 K 和日 K。加入自选后，先采最近一个交易日的分钟 K，之后随交易时段增量更新。" />
       <SettingsCards settings={settings} />
       <NewsLlmConfigCard
         config={newsLlmConfig}
         keyStatus={newsLlmKeyStatus}
         loading={loading}
         validating={validatingKey}
+        readOnly={!token}
         onSave={saveNewsLlmConfig}
         onValidate={validateNewsLlmKey}
       />
-      <TaskActions loading={loading} disabled={settings?.data_collection_enabled !== true || settings?.collection?.controls?.news !== true} runTask={runTask} />
+      <TaskActions loading={loading} disabled={!token || settings?.data_collection_enabled !== true || settings?.collection?.controls?.news !== true} runTask={runTask} />
       <Card title="任务记录" className="table-card section-gap">
         <Table<CollectionJob> rowKey="id" loading={loading} dataSource={jobs} columns={jobColumns} scroll={{ x: 800 }} pagination={{ pageSize: 8 }} />
       </Card>

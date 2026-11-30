@@ -9,7 +9,7 @@ import FocusChart from '../features/dashboard/components/FocusChart';
 import MarketMonitor from '../features/dashboard/components/MarketMonitor';
 import NewsReader from '../features/news/NewsReader';
 import { briefTime } from '../features/news/newsBriefData';
-import { signalCounts, signalOrder } from '../features/dashboard/dashboardData';
+import { dashboardIndexCodes, signalCounts, signalOrder } from '../features/dashboard/dashboardData';
 import { useDashboardData } from '../features/dashboard/useDashboardData';
 import type { MarketBoard, Snapshot } from '../types';
 
@@ -19,7 +19,7 @@ export default function Dashboard() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [board, setBoard] = useState<MarketBoard | null>(null);
   const [watchSettingsOpen, setWatchSettingsOpen] = useState(false);
-  const order = ['000001.SH', '399001.SZ', '399006.SZ', '000300.SH', '000905.SH'];
+  const order = dashboardIndexCodes;
   const indices: Snapshot[] = data.indexStocks
     .map((stock) => data.market.find((item) => item.code === stock.code) || {
       ...stock, id: 0, stock_id: stock.id, snapshot_time: '', price: null,
@@ -74,7 +74,7 @@ export default function Dashboard() {
         <section className="overview-stats" aria-label="整体数据概览">
           <div className="overview-stat breadth-stat">
             <div className="stat-label">
-              已采集标的涨跌 <small>指数与收藏股，非全市场统计</small>
+              已采集标的涨跌 <small>五大指数与自选股{data.breadthDate ? ` · ${data.breadthDate.slice(5)}` : ''}</small>
             </div>
             <div className="breadth-values">
               <strong className="positive">

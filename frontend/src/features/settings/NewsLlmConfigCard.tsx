@@ -9,6 +9,7 @@ type Props = {
   keyStatus: NewsLlmKeyStatus | null;
   loading: boolean;
   validating: boolean;
+  readOnly: boolean;
   onSave: (payload: NewsLlmConfigPayload) => Promise<void>;
   onValidate: () => Promise<void>;
 };
@@ -20,7 +21,7 @@ function keyStatusTag(status: NewsLlmKeyStatus | null) {
   return <Tag color="red">Key 异常</Tag>;
 }
 
-export default function NewsLlmConfigCard({ config, keyStatus, loading, validating, onSave, onValidate }: Props) {
+export default function NewsLlmConfigCard({ config, keyStatus, loading, validating, readOnly, onSave, onValidate }: Props) {
   const [form] = Form.useForm<NewsLlmConfigPayload>();
 
   useEffect(() => {
@@ -60,7 +61,7 @@ export default function NewsLlmConfigCard({ config, keyStatus, loading, validati
         className="settings-alert"
         message={keyStatus ? `${keyStatus.message}${keyStatus.checked_at ? `，检测时间：${formatTime(keyStatus.checked_at)}` : ''}` : 'API Key 只保存在后端，前端不会回显。'}
       />
-      <Form<NewsLlmConfigPayload> form={form} layout="vertical" onFinish={submit} className="settings-form">
+      <Form<NewsLlmConfigPayload> form={form} layout="vertical" onFinish={submit} disabled={readOnly} className="settings-form">
         <Row gutter={[16, 0]}>
           <Col xs={24} md={8}>
             <Form.Item label="Provider" name="provider" rules={[{ required: true, message: '请输入 Provider' }]}>

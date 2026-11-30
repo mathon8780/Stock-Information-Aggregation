@@ -63,31 +63,38 @@ Project/
 如果本机还没有数据库，可用管理员账号进入 `psql` 后执行：
 
 ```sql
-CREATE USER market WITH PASSWORD 'change_me';
-CREATE DATABASE market_agent OWNER market;
-GRANT ALL PRIVILEGES ON DATABASE market_agent TO market;
+CREATE ROLE market LOGIN;
+CREATE DATABASE market_agent;
 ```
 
-快速检查连接：
-
-```powershell
-$env:PGPASSWORD='change_me'
-& 'C:\Program Files\PostgreSQL\16\bin\psql.exe' -U market -h localhost -p 5432 -d market_agent -c 'select current_database();'
-```
+以 PostgreSQL 管理员连接 `market_agent`，用 psql 执行 `data/migrations/003_postgres_roles.sql`。在 psql 中通过 `\password` 分别为 `market`、`market_migrator` 和 `market_backup` 设置独立密码。配置后端 `DATABASE_URL` 使用 `market`。迁移和备份的凭据文件应放在仅当前用户及系统管理员可读的位置。
 
 ### 2. 启动后端
 
 ```powershell
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 
 python -m venv .venv
 .\.venv\Scripts\python -m pip install --upgrade pip
 .\.venv\Scripts\python -m pip install -e ".\backend[test]"
-
-.\.venv\Scripts\python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000 --reload
 ```
 
-后端启动执行 `init_db()` 创建缺失表并补齐行情、订阅初始化、新闻和账户字段；只预置五大指数基础信息，不创建默认收藏。随后按保存的开关启动采集任务，收藏初始化与收盘快照规则见采集配置。
+本机二进制和凭据位于 `D:\Software\PostgreSQL`。首次部署或结构版本升级时运行迁移。已有数据库先做完整备份。
+
+```powershell
+$env:PGPASSFILE = 'D:\Software\PostgreSQL\config\market_migrator.pgpass'
+$env:DATABASE_MIGRATION_URL = 'postgresql+psycopg://market_migrator@127.0.0.1:5432/market_agent'
+& .\.venv\Scripts\python -m app.migrate
+$migrationExit = $LASTEXITCODE
+Remove-Item Env:PGPASSFILE,Env:DATABASE_MIGRATION_URL
+if ($migrationExit -ne 0) { throw '数据库迁移失败' }
+```
+
+```powershell
+.\.venv\Scripts\python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000 --reload --reload-dir backend --timeout-graceful-shutdown 5
+```
+
+PostgreSQL 后端启动时检查已应用的结构版本，预置五大指数基础信息，再按保存的开关启动采集任务。初始化和结构变更由迁移命令负责。SQLite 测试仍可自动初始化。开发环境重载时最多等待连接关闭 5 秒，浏览器会重新订阅 SSE。
 
 ### 3. 启动 Web 前端
 
@@ -117,6 +124,20 @@ POSTGRES_PORT=5432
 POSTGRES_DB=market_agent
 POSTGRES_USER=market
 POSTGRES_PASSWORD=change_me
+```
+
+`market_owner` 持有库及应用对象且禁止登录。`market_migrator` 仅在迁移事务中切换到所有者角色。`market` 拥有业务读写和历史导入所需的临时表权限，永久表 DDL 和 `TRUNCATE` 由所有者负责。`market_backup` 只读访问备份所需表和序列。新表的写权限应在对应迁移中明确授予。
+
+### 本机备份和恢复
+
+- Windows 计划任务 `StockInfoAggregation-PostgresBackup` 每天 23:00 以当前用户执行 `tools/backup_database.ps1`，写入 `D:\Files\Backup\StockInfoAggregation`，保留最近 10 份完整归档。当前用户登录时任务可运行，错过时由任务计划程序补跑。备份仅保存在本地，未加密，目录通过 NTFS 权限限制访问。归档可能包含新闻 LLM 密钥和账户信息。
+- `market_backup.pgpass` 保存在 PostgreSQL 的受保护 `config` 目录，主机字段须与备份脚本的连接主机一致。每份备份保存 SHA-256、大小及采集开关快照。变更角色后重新导出 `pg_dumpall --globals-only --no-role-passwords`；数据库密码等凭据由受保护的配置目录单独保管。
+- 每天 00:00 和登录时检查 `backup-status.json`，最近备份失败或超过 26 小时未成功时弹窗提示。每月 1 日 01:00 将最新备份恢复到独立数据库并验证行情、账户、持仓、委托、成交和新闻，结果记录到 `restore-status.json`。
+- 手动备份与演练分别执行下方命令。正式恢复时，先为目标实例准备角色和凭据，创建空库并执行角色授权脚本，核对归档 SHA-256 后以管理员身份使用 `pg_restore --single-transaction -d <新建空库> <归档>` 恢复。再执行授权脚本和迁移命令，验证数据、应用权限和关键接口后切换连接，并按需恢复采集开关。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\backup_database.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\verify_database_backup.ps1
 ```
 
 ### 采集配置
@@ -173,9 +194,11 @@ Web 前端使用：
 VITE_API_BASE_URL=http://localhost:8000/api/v1
 ```
 
+前端配置放在 `frontend/.env`。后端默认允许 `http://127.0.0.1:5173` 和 `http://localhost:5173` 跨域访问，其他部署在根目录 `.env` 的 `CORS_ORIGINS` 中填写逗号分隔的完整来源。
+
 ## 数据采集与渠道整合
 
-系统设置是采集操作的唯一页面入口，显示总开关、任务开关、当前状态、最近成功/完成时间、行情数据时间和错误；每五秒刷新状态。其他页面只读数据库，刷新页面不会发起外部行情请求。
+系统设置显示采集开关、行情和新闻的运行状态、结果及数据时间，每五秒刷新。查看和刷新行情只读取数据库。加入收藏会排队初始化分钟线。修改采集或新闻配置、手动运行任务及检测 LLM Key 需要管理员 Bearer Token，可在系统设置登录。
 
 - 五大指数：上证指数、深证成指、创业板指、沪深300、中证500。默认采集当天完整 1 分钟 K，无须加入收藏；同时获取当天累计 OHLC 更新同一条日 K，不以分钟抽样价格推算当天最高最低。前端默认分钟 K，可切换日 K。分钟和日线分别报告写入数量，数据逐日积累。按当日交易分钟核验缺口，缺口写入任务结果；来源未返回的区间不伪造。
 - 收藏股：全局与模拟账户加入收藏后立即排队获取最近一个交易日的 1 分钟 K；盘中取当天已结束的分钟，09:31之前、周末或休市日根据交易日历取最近开市日，盘后取当天。每次收藏区间初始化一次，之后只增量采集当前交易日已结束的分钟。初始化失败至少间隔5分钟重试，重启后继续待处理任务；总开关、收藏股任务和新浪渠道开关均生效，设置中的“采集一次”可提前重试失败任务。源缺口保留为部分异常，不制造K线。每个订阅保存初始化日期、状态、尝试时间和错误；系统设置展示初始化统计。移出后不写在途初始化结果，再收藏建立新订阅。查询允许自身初始化日及有效收藏区间，保留其他账户的范围隔离。时间标签是北京时间的分钟结束时刻。
@@ -192,8 +215,8 @@ VITE_API_BASE_URL=http://localhost:8000/api/v1
 | --- | --- |
 | `GET /settings/collection` | 任务、渠道、日历与调度状态 |
 | `PUT /settings/data-collection` | `{ "enabled": false }` 总开关 |
-| `PUT /settings/collection` | `indices`、`watchlist`、`news`、`sina`、`tencent` 独立布尔开关 |
-| `POST /settings/collection/run?task=all` | 同步今天的行情，可选 `indices`、`watchlist`；支持盘后执行，仍遵守交易日、日期范围和开关 |
+| `PUT /settings/collection` | `indices`、`watchlist`、`closing_snapshot`、`news`、`sina`、`tencent` 独立布尔开关 |
+| `POST /settings/collection/run?task=all` | 提交当天指数和自选行情同步，可单选 `indices`、`watchlist`，或用 `closing_snapshot` 提交当日收盘快照。所选任务全部关闭时返回 409 |
 | `GET /stocks/{code}/intraday` | 指数公开 1 分钟 K，或全局收藏初始化日及订阅区间内的股票 1 分钟 K |
 | `GET /paper/stocks/{code}/intraday` | 当前账户读取指数公开 1 分钟 K，或自身初始化日及收藏区间内的股票 1 分钟 K |
 | `POST /collector/real/news?limit=30` | 手动采集新闻 |
@@ -246,15 +269,15 @@ JSON 报告包含导入前后数量、缺失记录及逐字段差异计数；同
 ### 系统与实时事件
 
 - `GET /health`：健康检查。
-- `GET /settings`：运行配置、启动同步状态、LLM 状态、推送配置和风险参数。
-- `GET /events`：SSE 事件流。Web 前端订阅 `watchlist.updated`、`jobs.updated`、`news.updated`、`paper_order.updated`、`paper_trade.filled` 等事件。
+- `GET /settings`：运行与采集状态、LLM 状态、推送配置和风险参数。
+- `GET /events`：返回 `text/event-stream`。未登录时接收公开行情、任务和新闻事件。带账户 Bearer Token 时还可接收本人模拟交易事件，管理员可接收模拟交易管理事件。
 
 ### 股票、行情与 K 线
 
 - `GET /stocks?q=中际&security_type=stock`：搜索股票或指数。
 - `GET /stocks/{code}`：股票详情、最新快照、最新策略和是否在系统自选中。
 - `GET /stocks/{code}/kline?limit=90`：日 K。
-- `GET /stocks/{code}/intraday?period=5&days=10`：分钟 K。
+- `GET /stocks/{code}/intraday?period=1&days=1`：最近一个有数据的交易日的 1 分钟 K。`days` 支持 1 至 30 个有数据的交易日。
 - `GET /stocks/{code}/snapshot`：最新快照。
 - `GET /stocks/{code}/snapshots?limit=120`：快照历史。
 - `GET /market/snapshot?page=1&page_size=50&sort_by=change_pct&sort_order=desc`：全市场快照，支持 `q`、`market`、`industry`、`change_min`、`change_max`。
@@ -276,14 +299,14 @@ JSON 报告包含导入前后数量、缺失记录及逐字段差异计数；同
 
 - `GET /watchlist`：系统自选股列表。
 - `POST /watchlist`：加入自选股，请求体示例 `{"code":"300308.SZ"}`。
-- `PATCH /watchlist/{code}`：更新预警、阈值、策略推送和排序。
+- `PATCH /watchlist/{code}`：更新预警、阈值、策略推送和排序。省略字段保留原值，显式 `null` 返回 422。
 - `DELETE /watchlist/{code}`：移出自选股。
 - `GET /collection-jobs?limit=50`：采集任务记录。
-- `GET /notifications?notification_type=paper_trade&limit=100`：通知记录。
+- `GET /notifications?limit=100`：公开通知记录。使用管理员 Bearer Token 可查询模拟交易通知，例如 `notification_type=paper_trade`。
 
 ## Web 前端页面
 
-- `Dashboard`：五大指数与收藏股默认 1 分钟 K、已采集标的涨跌 和最新新闻；采集管理链接指向系统设置。
+- `Dashboard`：分钟图显示最近一个有数据的交易日，日图展示历史日 K。涨跌统计仅计入最近行情日期的五大指数和全局自选股，按证券代码去重。
 - `Market`：已入库行情表，支持搜索、筛选、排序和收藏；全市场收盘快照规则见采集配置。
 - `StockDetail`：个股快照、日 K、分钟 K、技术指标、策略摘要、相关新闻和策略历史。
 - `News`：新闻列表、简化状态、情绪、重要性、来源和原文 URL。
@@ -326,14 +349,14 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8000/api/v1/paper/sessions `
   -Body '{"owner_name":"demo","password":"secret123"}'
 ```
 
-本地演示管理员接口使用 `POST /paper/admin/sessions`。当前测试用默认账号为 `admin`，密码为 `admin...`；公开部署前应改造成环境变量或外部密钥，不要保留硬编码演示凭据。
+管理员使用 `POST /paper/admin/sessions` 登录。`APP_ENV=local` 可沿用本地演示账号 `admin`。其他运行环境必须配置 `PAPER_ADMIN_PASSWORD_HASH`，可用 `PAPER_ADMIN_USERNAME` 修改账号名。登录界面的 `GET /paper/accounts` 仅返回可选账户的 ID 和账户名。
 
 ### 交易规则
 
 - 初始资金：`500000.0000`。
 - 支持订单：`market` 市价单、`limit` 限价单、`take_profit` 止盈单、`stop_loss` 止损单。
-- 买卖数量必须大于 0；前端默认按 100 股步进。
-- 市价单仅允许在 A 股交易时间 `09:30-11:30`、`13:00-15:00` 执行。
+- 买卖数量必须是 100 股的正整数倍。
+- 市价单和撮合遵循交易日历及北京时间 `09:30-11:30`、`13:00-15:00`。成交需要当前时段内、距下单或撮合不超过 3 分钟的盘中报价。收盘快照和历史日 K 可作为参考价。
 - 买入执行 T+1 规则：当日买入形成 `today_buy_quantity`，下一个交易日才转为可卖数量。
 - 限价买入冻结资金，限价卖出冻结可卖持仓；撤单释放冻结。
 - 止盈/止损单进入 `monitoring` 状态，调用 `/paper/match/run` 后按最新价检查触发和成交。
@@ -348,7 +371,7 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8000/api/v1/paper/sessions `
 - `POST /paper/orders`：提交委托。
 - `POST /paper/orders/{order_id}/cancel`：撤单。
 - `POST /paper/match/run`：运行撮合。
-- `GET /paper/positions`、`/paper/orders`、`/paper/trades`、`/paper/cash-flows`：持仓、委托、成交和资金流水。
+- `GET /paper/positions`、`/paper/orders`、`/paper/trades`、`/paper/cash-flows`：持仓、委托、成交和资金流水。流水日期筛选及绩效日历使用北京时间。
 - `GET /paper/performance/summary`、`/paper/performance/by-stock`、`/paper/performance/calendar`、`/paper/equity`：绩效、个股盈亏、交易日历和净值曲线。
 - `GET /paper/admin/overview`：管理员查看账户汇总和资金流水。
 
@@ -378,7 +401,7 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8000/api/v1/paper/sessions `
 - `paper_cash_flows`：资金流水。
 - `paper_equity_snapshots`：资产净值快照。
 
-`data/migrations/001_init.sql` 是完整建表参考，`002_news_llm_config.sql` 用于旧库补充新闻 LLM 字段。当前应用启动时以 SQLAlchemy `create_all` 和轻量 schema upgrade 为主，没有接入 Alembic。
+`data/migrations/001_init.sql` 和 `002_news_llm_config.sql` 是早期结构参考。实际 PostgreSQL 结构由 `app.migrate` 应用并记录到 `schema_migrations`。
 
 ## 测试与校验
 
@@ -417,7 +440,7 @@ node --test .\tests\paperTradingData.test.mjs
 
 ### 前端提示接口不可用
 
-确认后端在 `8000` 端口运行，并检查 `frontend/.env` 或根目录 `.env` 中的 `VITE_API_BASE_URL`。默认应指向 `http://localhost:8000/api/v1`。
+确认后端在 `8000` 端口运行，并检查 `frontend/.env` 中的 `VITE_API_BASE_URL`。默认指向 `http://localhost:8000/api/v1`。
 
 ### 新闻一直是 pending
 

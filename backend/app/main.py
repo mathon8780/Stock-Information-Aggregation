@@ -9,7 +9,9 @@ from fastapi.responses import JSONResponse
 from app.api.router import router
 from app.api.market_boards import router as market_boards_router
 from app.config import settings
-from app.database import init_db, SessionLocal
+from app.schemas import responses as out
+from app.database import engine, init_db, SessionLocal
+from app.migrate import check_schema_revision
 from app.services.collection_control import DataCollectionDisabled, collection_controls, task_collection_enabled
 from app.services.news_auto_sync_service import start_news_auto_sync, stop_news_auto_sync
 from app.services.minute_market_service import ensure_indices, sync_subscriptions, start_market_sync, stop_market_sync
@@ -17,7 +19,10 @@ from app.services.minute_market_service import ensure_indices, sync_subscription
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    init_db()
+    if engine.dialect.name == "sqlite":
+        init_db()
+    else:
+        check_schema_revision()
     with SessionLocal() as db:
         ensure_indices(db)
         sync_subscriptions(db)
@@ -33,7 +38,10 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Market Agent API", description="Local A-share market monitor, alert and rule-based strategy API.", version="0.1.0", lifespan=lifespan)
 
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(
+    CORSMiddleware, allow_origins=list(settings.cors_origins),
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"], allow_headers=["Authorization", "Content-Type"],
+)
 app.include_router(router)
 app.include_router(market_boards_router)
 
@@ -61,6 +69,6 @@ async def block_disabled_collection(request: Request, call_next):
     return await call_next(request)
 
 
-@app.get("/")
+@app.get("/", response_model=None, responses=out.contract(out.IndexPage))
 def root() -> dict[str, str]:
     return {"name": "Market Agent API", "docs": "/docs", "health": "/api/v1/health"}

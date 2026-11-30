@@ -191,7 +191,7 @@ def test_scheduler_checks_close_task_even_when_minute_cycle_is_outside_session(m
     assert calls == ["initial", "minute", "closing"]
 
 
-def test_setting_switch_and_manual_route_dispatch(monkeypatch):
+def test_setting_switch_and_manual_route_dispatch(admin_headers, monkeypatch):
     from app.api import router
     class Clock(datetime):
         @classmethod
@@ -200,7 +200,7 @@ def test_setting_switch_and_manual_route_dispatch(monkeypatch):
     monkeypatch.setattr(router, "datetime", Clock)
     calls = []
     monkeypatch.setattr(router, "run_closing_snapshot", lambda **kwargs: calls.append(kwargs))
-    client = TestClient(app)
+    client = TestClient(app, headers=admin_headers)
     assert client.put("/api/v1/settings/collection", json={"closing_snapshot": False}).json()["tasks"]["closing_snapshot"]["enabled"] is False
     assert client.put("/api/v1/settings/collection", json={"closing_snapshot": "true"}).status_code == 422
     client.put("/api/v1/settings/collection", json={"closing_snapshot": True})

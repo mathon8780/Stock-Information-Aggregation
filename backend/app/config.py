@@ -50,6 +50,12 @@ class Settings:
     app_port: int = _int("APP_PORT", 8000)
     auto_seed_demo_data: bool = _bool("AUTO_SEED_DEMO_DATA", False)
     database_url: str = _database_url()
+    cors_origins: tuple[str, ...] = tuple(
+        origin.strip() for origin in os.getenv("CORS_ORIGINS", "http://127.0.0.1:5173,http://localhost:5173").split(",")
+        if origin.strip() and origin.strip() != "*"
+    )
+    paper_admin_username: str = os.getenv("PAPER_ADMIN_USERNAME", "admin")
+    paper_admin_password_hash: str = os.getenv("PAPER_ADMIN_PASSWORD_HASH", "")
 
     @property
     def data_collection_enabled(self) -> bool:
