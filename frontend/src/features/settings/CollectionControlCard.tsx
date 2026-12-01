@@ -5,7 +5,7 @@ import { api, formatTime } from '../../api/client';
 import { useBackendEvents } from '../../hooks/useBackendEvents';
 import type { CollectionRuntime, CollectionStatus, CollectionTask, MarketSource } from '../../types';
 
-const names: Record<CollectionTask, string> = { indices: '五大指数 1 分钟 K / 日 K', watchlist: '收藏股 1 分钟 K', closing_snapshot: '全市场收盘快照', news: '新闻采集' };
+const names: Record<CollectionTask, string> = { indices: '五大指数 1 分钟 K / 日 K', watchlist: '收藏股行情', closing_snapshot: '全市场收盘快照', news: '新闻采集' };
 const sourceNames: Record<MarketSource, string> = { sina: '新浪', tencent: '腾讯', eastmoney: '东方财富' };
 const statuses: Record<string, string> = { idle: '尚未采集', running: '采集中', success: '成功', partial_failed: '部分异常', failed: '失败', cooldown: '风控冷却中', skipped: '休市跳过' };
 const stamp = (value?: string | null) => value ? formatTime(value) : '—';
@@ -84,7 +84,7 @@ export default function CollectionControlCard({ token, onChanged, onAdminError }
       <Table pagination={false} size="small" rowKey="key" scroll={{ x: 850 }}
         dataSource={status ? (Object.keys(names) as CollectionTask[]).map((key) => ({ key, ...status.tasks[key] })) : []}
         columns={[
-          { title: '任务', dataIndex: 'key', render: (key: CollectionTask) => <><strong>{names[key]}</strong><div className="muted">{key === 'indices' ? '默认 1 分钟 K，同时更新当天日 K' : key === 'watchlist' ? '先补最近交易日，再逐分钟增量采集' : key === 'closing_snapshot' ? '沪深京 A 股，交易日 15:35 后一次' : '按新闻间隔执行'}</div></> },
+          { title: '任务', dataIndex: 'key', render: (key: CollectionTask) => <><strong>{names[key]}</strong><div className="muted">{key === 'indices' ? '默认 1 分钟 K，同时更新当天日 K' : key === 'watchlist' ? '盘中更新分钟 K，全局自选盘后更新日 K' : key === 'closing_snapshot' ? '沪深京 A 股，交易日 15:35 后一次' : '按新闻间隔执行'}</div></> },
           { title: '开关', render: (_, item) => <Switch aria-label={names[item.key] + '开关'} checked={item.enabled} disabled={!token || Boolean(busy)} loading={busy === item.key} onChange={(value) => void toggle(item.key, value)} /> },
           { title: '当前状态', render: (_, item) => <><Tag>{item.key === 'closing_snapshot' && status?.controls.enabled && item.enabled ? item.status === 'running' ? '采集中' : '每日收盘后执行' : item.key === 'news' && status?.controls.enabled && item.enabled ? statuses[item.status] || item.status : effective(item)}</Tag><div className="muted">最近结果：{statuses[item.status] || item.status}</div></> },
           { title: '最近成功 / 完成', render: (_, item) => <>{stamp(item.last_success_at)}<div className="muted">{stamp(item.finished_at)}</div></> },

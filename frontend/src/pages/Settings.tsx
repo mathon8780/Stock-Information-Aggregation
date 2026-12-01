@@ -150,7 +150,7 @@ export default function Settings() {
         </Form>
       </Modal>}
       <CollectionControlCard token={token} onAdminError={adminError} onChanged={() => void load(false)} />
-      <Alert className="section-gap" type="info" showIcon message="指数采集当天的分钟 K 和日 K。加入自选后，先采最近一个交易日的分钟 K，之后随交易时段增量更新。" />
+      <Alert className="section-gap" type="info" showIcon message="加入全局自选后，补采最多 500 根已收盘日 K 和最近一个交易日的分钟 K。分钟 K 随交易时段更新，日 K 收盘后更新。" />
       <SettingsCards settings={settings} />
       <NewsLlmConfigCard
         config={newsLlmConfig}

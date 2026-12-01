@@ -180,11 +180,12 @@ export default function Dashboard() {
               board={board}
               clearBoard={() => setBoard(null)}
             />
-            <section className="quant-panel"><div className="quant-panel-head"><h2>采集范围</h2></div><p>五大指数当天 1 分钟 K 与日 K、收藏股 1 分钟 K；不导入往日历史。东财板块采集已停用。</p><Link to="/settings">采集开关与状态 →</Link></section>
+            <section className="quant-panel"><div className="quant-panel-head"><h2>采集范围</h2></div><p>五大指数和全局自选股均采集 1 分钟 K 与日 K。全局自选股会补采已收盘的历史日 K。</p><Link to="/settings">采集开关与状态 →</Link></section>
           </aside>
           <div className="quant-workspace-center">
             {selected ? (
-              <FocusChart refreshKey={refreshKey} key={selected.code} snapshot={selected} advice={advice} />
+              <FocusChart refreshKey={refreshKey} key={selected.code} snapshot={selected} advice={advice}
+                isWatched={data.watchlist.some((item) => item.stock.code === selected.code)} />
             ) : (
               <section className="quant-panel chart-empty">
                 <Empty description="选择标的查看行情" />

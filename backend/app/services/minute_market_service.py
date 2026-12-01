@@ -1,4 +1,4 @@
-"""统一的当日行情调度；不执行历史行情初始化。"""
+"""统一调度盘中行情、收藏初始化和收盘任务。"""
 from __future__ import annotations
 
 import asyncio
@@ -478,7 +478,9 @@ async def _loop():
 
 def run_scheduled_cycle():
     from app.services.closing_snapshot_service import run_closing_snapshot
+    from app.services.watch_daily_service import run_watch_daily_cycle
     from app.services.watch_initial_service import run_watch_initial_cycle
     run_watch_initial_cycle()
     run_market_cycle()
     run_closing_snapshot()
+    run_watch_daily_cycle()

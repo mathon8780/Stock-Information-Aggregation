@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
@@ -16,7 +16,7 @@ from app.services.market_request_guard import RequestThrottle, SourceBlockedErro
 
 
 CHINA = timezone(timedelta(hours=8))
-CAPABILITIES = {"sina": ["index_quote", "index_1m", "stock_1m", "calendar", "market_snapshot"], "tencent": ["index_quote"], "eastmoney": []}
+CAPABILITIES = {"sina": ["index_quote", "index_1m", "stock_1m", "stock_daily", "calendar", "market_snapshot"], "tencent": ["index_quote"], "eastmoney": []}
 _guards = {name: RequestThrottle(interval=5, jitter=3) for name in CAPABILITIES}
 
 
@@ -262,16 +262,26 @@ class MarketSourceHub:
 
     def minutes(self, code: str, limit: int = 5) -> list[dict[str, Any]]:
         # 新浪支持限制返回根数；返回中可能包含更早的 K 线，入库前仍须按订阅过滤。
+        return [
+            validate_bar({**row, "code": code, "source": "sina", "bar_time": local_time(row["day"])})
+            for row in self._sina_klines(code, "1", max(2, min(limit, 240)))
+        ]
+
+    def daily(self, code: str, limit: int) -> list[dict[str, Any]]:
+        require_task_collection("watchlist")
+        return [
+            validate_bar({**row, "trade_date": date.fromisoformat(row["day"])})
+            for row in self._sina_klines(code, "240", max(2, min(limit, 500)))
+        ]
+
+    @staticmethod
+    def _sina_klines(code: str, scale: str, limit: int) -> list[dict[str, Any]]:
         response = _get("sina", "https://quotes.sina.cn/cn/api/jsonp_v2.php/=/CN_MarketDataService.getKLineData",
-                        params={"symbol": market_symbol(code), "scale": "1", "ma": "no", "datalen": str(max(2, min(limit, 240)))})
+                        params={"symbol": market_symbol(code), "scale": scale, "ma": "no", "datalen": str(limit)})
         match = re.search(r"\((\s*\[.*\]\s*)\)\s*;?", response.text, re.S)
         if not match:
-            raise ValueError("分钟行情响应格式异常")
-        result = []
-        for row in json.loads(match.group(1)):
-            item = validate_bar({**row, "code": code, "source": "sina", "bar_time": local_time(row["day"])})
-            result.append(item)
-        return result
+            raise ValueError("K 线响应格式异常")
+        return json.loads(match.group(1))
 
     def calendar(self) -> list:
         import py_mini_racer

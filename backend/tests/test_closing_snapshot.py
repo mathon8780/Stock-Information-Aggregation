@@ -182,13 +182,14 @@ def test_common_lock_prevents_overlap():
 
 
 def test_scheduler_checks_close_task_even_when_minute_cycle_is_outside_session(monkeypatch):
-    from app.services import watch_initial_service
+    from app.services import watch_daily_service, watch_initial_service
     calls = []
     monkeypatch.setattr(watch_initial_service, "run_watch_initial_cycle", lambda: calls.append("initial"))
     monkeypatch.setattr(market, "run_market_cycle", lambda: calls.append("minute"))
     monkeypatch.setattr(closing, "run_closing_snapshot", lambda: calls.append("closing"))
+    monkeypatch.setattr(watch_daily_service, "run_watch_daily_cycle", lambda: calls.append("daily"))
     market.run_scheduled_cycle()
-    assert calls == ["initial", "minute", "closing"]
+    assert calls == ["initial", "minute", "closing", "daily"]
 
 
 def test_setting_switch_and_manual_route_dispatch(admin_headers, monkeypatch):

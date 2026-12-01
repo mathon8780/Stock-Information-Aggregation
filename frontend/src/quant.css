@@ -741,6 +741,42 @@ html[data-theme='dark'] body {
   height: var(--overview-chart-height) !important;
   width: 100%;
 }
+.focus-tooltip-content {
+  min-width: 164px;
+  color: var(--q-text);
+  font: 500 13px/20px var(--q-font);
+  font-variant-numeric: tabular-nums;
+}
+.focus-tooltip-content time {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 14px;
+  font-weight: 700;
+}
+.focus-tooltip-quotes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(max-content, 1fr));
+  column-gap: 16px;
+  margin: 0;
+}
+.focus-tooltip-quotes > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.focus-tooltip-quotes dt {
+  color: var(--q-muted);
+}
+.focus-tooltip-quotes dd {
+  margin: 0;
+  font-weight: 600;
+}
+.focus-tooltip-volume {
+  grid-column: 1 / -1;
+  margin-top: 3px;
+  padding-top: 3px;
+  border-top: 1px solid var(--q-line);
+}
 .chart-empty {
   display: flex;
   min-height: var(--overview-chart-height);

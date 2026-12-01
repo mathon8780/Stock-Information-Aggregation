@@ -7,8 +7,9 @@ from sqlalchemy import select
 
 from app.database import Base, SessionLocal, engine
 from app.main import app
-from app.models import KlineIntraday, MarketSubscription, PaperWatchlist, Stock, TradingCalendar, Watchlist
+from app.models import KlineDaily, KlineIntraday, MarketSubscription, PaperWatchlist, Stock, TradingCalendar, Watchlist
 from app.services import minute_market_service as market
+from app.services import watch_daily_service as daily
 from app.services import watch_initial_service as initial
 from app.services.collection_control import set_collection_controls
 from app.services.market_sources import CHINA
@@ -70,6 +71,39 @@ def test_after_close_initial_fetch_is_visible_before_favorite_time_and_runs_once
     with SessionLocal() as db:
         sub = db.scalar(select(MarketSubscription))
         assert sub.initial_status == "success" and sub.initial_trade_date == NOW.date()
+
+
+def test_watchlist_daily_backfill_and_close_are_visible_in_kline_api(monkeypatch):
+    previous_day = NOW.date() - timedelta(days=1)
+    older_day = NOW.date() - timedelta(days=2)
+    stamp = NOW.replace(hour=14)
+    with SessionLocal() as db:
+        stock = db.scalar(select(Stock))
+        db.add(KlineDaily(stock_id=stock.id, trade_date=older_day, open=20, high=22, low=19, close=21, source="history"))
+        db.commit()
+    hub = Hub()
+    calls = []
+
+    def fetch(code, limit):
+        calls.append((code, limit))
+        return [
+            {"trade_date": day, "open": 10, "high": 12, "low": 9, "close": 11, "volume": 100, "amount": None}
+            for day in (older_day, previous_day, NOW.date())
+        ]
+
+    monkeypatch.setattr(hub, "daily", fetch, raising=False)
+    daily.run_watch_daily_cycle(now=stamp, hub=hub)
+    client = TestClient(app)
+    path = "/api/v1/stocks/300308.SZ/kline"
+    bars = client.get(path).json()["items"]
+    assert [bar["trade_date"] for bar in bars] == [str(older_day), str(previous_day)]
+    assert bars[0]["close"] == 21
+    daily.run_watch_daily_cycle(now=NOW, hub=hub)
+    daily.run_watch_daily_cycle(now=NOW + timedelta(minutes=1), hub=hub)
+    assert calls == [("300308.SZ", 500), ("300308.SZ", 5)]
+    bars = client.get(path).json()["items"]
+    assert len(bars) == 3 and bars[-1]["trade_date"] == str(NOW.date())
+    assert bars[-1]["close"] == 11 and bars[-1]["is_final"] is True
 
 
 @pytest.mark.parametrize("when,day", [
@@ -193,7 +227,8 @@ def test_source_gap_is_recorded_without_retrying_entire_day_forever():
 def test_favorite_endpoint_schedules_initial_fetch_immediately(monkeypatch):
     from app.api import router
     calls = []
-    monkeypatch.setattr(router, "run_watch_initial_cycle", lambda **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(router, "run_watch_initial_cycle", lambda code: calls.append(("minute", code)))
+    monkeypatch.setattr(router, "run_watch_daily_cycle", lambda code: calls.append(("daily", code)))
     response = TestClient(app).post("/api/v1/watchlist", json={"code": "600000.SH"})
     assert response.status_code == 200 and response.json()["sync_status"] == "scheduled"
-    assert calls == [{"code": "600000.SH"}]
+    assert calls == [("minute", "600000.SH"), ("daily", "600000.SH")]

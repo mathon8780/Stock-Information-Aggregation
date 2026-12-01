@@ -45,6 +45,7 @@ frontend/dist/
 !.env.example
 
 # Local-only content
+/.Develop/
 .planning/
 docs/
 

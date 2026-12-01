@@ -16,10 +16,12 @@ const fullZoom: ZoomRange = { start: 0, end: 100 };
 export default function FocusChart({
   snapshot,
   advice,
+  isWatched,
   refreshKey = 0,
 }: {
   snapshot: Snapshot;
   advice?: Advice | null;
+  isWatched: boolean;
   refreshKey?: number;
 }) {
   const isIndex = snapshot.security_type === 'index';
@@ -128,14 +130,29 @@ export default function FocusChart({
       animation: false,
       backgroundColor: 'transparent',
       tooltip: {
-        trigger: 'axis', confine: true, axisPointer: { type: 'cross' },
+        trigger: 'axis',
+        renderMode: 'html',
+        confine: true,
+        transitionDuration: 0,
+        axisPointer: { type: 'cross' },
         backgroundColor: mode === 'dark' ? '#202732' : '#ffffff',
-        borderColor: palette.grid, textStyle: { color: mode === 'dark' ? '#e7eaf0' : '#26313d', fontSize: 11 },
+        borderColor: palette.grid,
+        padding: [8, 10],
+        extraCssText: 'will-change: auto;',
         formatter: (params: { dataIndex: number }[]) => {
           const row = rows[params[0]?.dataIndex];
           if (!row) return '';
           const label = row.timeKey.replace('T', ' ').replace(/[&<>"']/g, '');
-          return `<div class="focus-tooltip-content">${label}<br>开 ${formatNumber(row.open)}　高 ${formatNumber(row.high)}<br>低 ${formatNumber(row.low)}　收 ${formatNumber(row.close)}<br>成交量 ${formatNumber(row.volume, 0)}</div>`;
+          return `<div class="focus-tooltip-content">
+            <time>${label}</time>
+            <dl class="focus-tooltip-quotes">
+              <div><dt>开</dt><dd>${formatNumber(row.open)}</dd></div>
+              <div><dt>高</dt><dd>${formatNumber(row.high)}</dd></div>
+              <div><dt>低</dt><dd>${formatNumber(row.low)}</dd></div>
+              <div><dt>收</dt><dd>${formatNumber(row.close)}</dd></div>
+              <div class="focus-tooltip-volume"><dt>成交量</dt><dd>${formatNumber(row.volume, 0)}</dd></div>
+            </dl>
+          </div>`;
         },
       },
       axisPointer: { link: [{ xAxisIndex: 'all' }] },
@@ -416,7 +433,8 @@ export default function FocusChart({
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
               description={loading ? '读取已采集行情' : range ? '所选时段没有已捕获的行情'
-                : period === 'daily' ? '暂无已入库的日 K' : '暂无已入库的 1 分钟 K'}
+                : period === 'daily' ? (isIndex || isWatched ? '暂无已入库的日 K' : '暂无日 K，加入全局自选后可补采')
+                  : '暂无已入库的 1 分钟 K'}
             />
             {range ? (
               <Button size="small" onClick={() => preset(0)}>
@@ -467,7 +485,7 @@ export default function FocusChart({
           可用历史：{first.replace('T', ' ')} 至 {last.replace('T', ' ')}，共 {all.length} 根。
         </p>
         <p>
-          1 分钟 K 显示最近一个有分钟数据的交易日，时间为北京时间的分钟结束时刻。日 K 每个交易日一根，显示开盘、最高、最低和收盘价。图表使用已入库的行情。
+          1 分钟 K 显示最近一个有分钟数据的交易日，时间为北京时间的分钟结束时刻。日 K 每个交易日一根，显示开盘、最高、最低和收盘价。全局自选股的日 K 在收盘后更新。
         </p>
       </Modal>
     </section>

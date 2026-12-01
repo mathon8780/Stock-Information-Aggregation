@@ -1,7 +1,7 @@
 """每次收藏先初始化最近一个交易日的完整分钟区间。"""
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 
 from sqlalchemy import select
 
@@ -13,8 +13,8 @@ from app.services.ingest_service import record_collection_job
 from app.services.market_sources import CHINA, MarketSourceHub, local_time
 
 
-def latest_minute_trade_date(db, hub, now: datetime):
-    """盘中用今天已形成的分钟；盘前、周末和节假日用最近开市日。"""
+def latest_trade_date(db, hub, now: datetime, ready_at: time) -> date:
+    """当日数据尚未就绪或休市时，使用最近开市日。"""
     stop = now.date()
     start = stop - timedelta(days=31)
     calendar = {row.trade_date: row.is_open for row in db.scalars(select(TradingCalendar).where(
@@ -22,7 +22,7 @@ def latest_minute_trade_date(db, hub, now: datetime):
     if len(calendar) != (stop - start).days + 1:
         dates = hub.calendar()
         if not dates or dates[0] > start or dates[-1] < stop:
-            raise ValueError("交易日历未覆盖最近交易日，暂停收藏初始化")
+            raise ValueError("交易日历未覆盖最近交易日")
         opened = set(dates)
         day = start
         while day <= stop:
@@ -31,7 +31,7 @@ def latest_minute_trade_date(db, hub, now: datetime):
                 calendar[day] = day in opened
             day += timedelta(days=1)
         db.commit()
-    cutoff = stop if now.time() >= time(9, 31) else stop - timedelta(days=1)
+    cutoff = stop if now.time() >= ready_at else stop - timedelta(days=1)
     days = [day for day, is_open in calendar.items() if is_open and day <= cutoff]
     if not days:
         raise ValueError("最近31天没有可用交易日")
@@ -76,7 +76,7 @@ def run_watch_initial_cycle(code: str | None = None, now: datetime | None = None
                     require_task_collection("watchlist")
                     if not collection_controls()["sina"]:
                         raise RuntimeError("新浪渠道已关闭")
-                    day = latest_minute_trade_date(db, hub, now)
+                    day = latest_trade_date(db, hub, now, time(9, 31))
                 except Exception as exc:
                     for ids in pending.values():
                         for sub in db.scalars(select(MarketSubscription).where(MarketSubscription.id.in_(ids))):

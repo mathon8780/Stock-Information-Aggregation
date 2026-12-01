@@ -41,6 +41,7 @@ def isolated_collection_switch(monkeypatch):
     monkeypatch.setattr(main, "start_news_auto_sync", lambda **kwargs: None)
     from app.api import router
     monkeypatch.setattr(router, "run_watch_initial_cycle", lambda **kwargs: None)
+    monkeypatch.setattr(router, "run_watch_daily_cycle", lambda **kwargs: None)
     yield
     for candidate in [path, path.with_suffix(".tmp")]:
         if candidate.exists():

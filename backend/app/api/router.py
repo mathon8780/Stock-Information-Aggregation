@@ -63,6 +63,7 @@ from app.services.watch_stock_sync_service import enqueue_watch_stock_sync, run_
 from app.services.collection_control import set_data_collection_enabled, set_collection_controls, task_collection_enabled
 from app.services.minute_market_service import collection_status, run_market_cycle, sync_subscriptions, subscription_condition
 from app.services.closing_snapshot_service import run_closing_snapshot
+from app.services.watch_daily_service import run_watch_daily_cycle
 from app.services.watch_initial_service import run_watch_initial_cycle
 from app.services.news_auto_sync_service import start_news_auto_sync, stop_news_auto_sync
 from app.services.startup_sync_service import stop_startup_sync
@@ -133,6 +134,7 @@ def run_collection(background_tasks: BackgroundTasks, task: str = Query("all", p
     else:
         if task in {"all", "watchlist"}:
             background_tasks.add_task(run_watch_initial_cycle, retry=True)
+            background_tasks.add_task(run_watch_daily_cycle, retry=True)
         background_tasks.add_task(run_market_cycle, None if task == "all" else task, today=True)
     return {"status": "scheduled"}
 
@@ -149,10 +151,12 @@ async def update_data_collection(request: DataCollectionRequest) -> dict[str, bo
     return {"enabled": request.enabled}
 
 
-def _queue_watch_sync(db: Session, background_tasks: BackgroundTasks, code: str, reason: str):
+def _queue_watch_sync(db: Session, background_tasks: BackgroundTasks, code: str, *, global_watch: bool = False):
     sync_subscriptions(db)
     if task_collection_enabled("watchlist"):
         background_tasks.add_task(run_watch_initial_cycle, code=code)
+        if global_watch:
+            background_tasks.add_task(run_watch_daily_cycle, code=code)
     return None
 
 
@@ -480,7 +484,7 @@ def add_paper_watch(request: AddWatchRequest, background_tasks: BackgroundTasks,
     if existing is not None:
         snapshot = _latest_snapshot(db, existing.stock_id)
         advice = _latest_advice(db, existing.stock_id)
-        job = _queue_watch_sync(db, background_tasks, stock.code, "paper_watchlist_exists")
+        job = _queue_watch_sync(db, background_tasks, stock.code)
         db.commit()
         return {
             "status": "exists",
@@ -490,7 +494,7 @@ def add_paper_watch(request: AddWatchRequest, background_tasks: BackgroundTasks,
         }
     row = PaperWatchlist(account_id=account.id, stock_id=stock.id, display_order=current_count + 1)
     db.add(row)
-    job = _queue_watch_sync(db, background_tasks, stock.code, "paper_watchlist_add")
+    job = _queue_watch_sync(db, background_tasks, stock.code)
     db.commit()
     db.refresh(row)
     publish_event("paper_watchlist.updated", {"account_id": account.id, "code": stock.code, "action": "created"}, account_id=account.id)
@@ -723,11 +727,11 @@ def add_watch(request: AddWatchRequest, background_tasks: BackgroundTasks, db: S
     stock = _resolve_stock_for_watch(db, request.code)
     if _watch_item(db, stock.id) is not None:
         advice = _latest_advice(db, stock.id)
-        job = _queue_watch_sync(db, background_tasks, stock.code, "watchlist_exists")
+        job = _queue_watch_sync(db, background_tasks, stock.code, global_watch=True)
         db.commit()
         return {"status": "exists", "item": stock_dict(stock), "analysis_status": "skipped", "sync_status": "scheduled" if task_collection_enabled("watchlist") else "disabled", "sync_job_id": job.id if job else None, "latest_advice": advice_dict(advice, stock) if advice else None}
     db.add(Watchlist(stock_id=stock.id, display_order=current_count + 1, alert_enabled=request.alert_enabled, alert_threshold_pct=Decimal(str(request.alert_threshold_pct)), strategy_push_enabled=request.strategy_push_enabled))
-    job = _queue_watch_sync(db, background_tasks, stock.code, "watchlist_add")
+    job = _queue_watch_sync(db, background_tasks, stock.code, global_watch=True)
     db.commit()
     analysis_status = "success"
     latest_advice = None
